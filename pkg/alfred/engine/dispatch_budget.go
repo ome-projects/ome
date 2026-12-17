@@ -20,6 +20,10 @@ import (
 	"sigs.k8s.io/ome/pkg/constants"
 )
 
+// migrationKey identifies one migration request across cluster objects and the
+// journal by owner InferenceService UID and request UUID.
+type migrationKey struct{ owner, id string }
+
 // dispatchBudget unions UUID identities, not counts from disjoint caches.
 // Every migration its reads show live counts, whatever the journal says of
 // its request. An unresolved migration of the candidate's workload blocks it.
@@ -32,7 +36,6 @@ func dispatchBudget(s *input.Snapshot, j *dispatchJournal, c policy.Candidate, c
 	if !dispatchConfigCooldownsValid(cfg) {
 		return reasonInvalidCooldown
 	}
-	type migrationKey struct{ owner, id string }
 	active, hourly := map[migrationKey]bool{}, map[migrationKey]bool{}
 	workloadWindow := cfg.PerWorkloadCooldown()
 	own, workloadUID := migrationKey{}, ""
@@ -110,6 +113,18 @@ func dispatchBudget(s *input.Snapshot, j *dispatchJournal, c policy.Candidate, c
 			return RejectWorkloadBusy
 		}
 	}
+	if reason := laneCapReason(active, hourly, c, cfg, j, now); reason != "" {
+		return reason
+	}
+	if c.Reason != policy.ReasonNodeUnhealthy && journalNodeCooling(j, c.FromNode, cfg.PerNodeCooldown(), now, existing, c.Reason) {
+		return RejectNodeCooldown
+	}
+	return ""
+}
+
+// laneCapReason applies the in-flight cap, hourly cap and failure backoff of
+// c's lane, excluding migrations Alfred requested for the other lane.
+func laneCapReason(active, hourly map[migrationKey]bool, c policy.Candidate, cfg *config.Config, j *dispatchJournal, now time.Time) string {
 	domain := domainMove(c.Reason)
 	requests := journalRequests(j)
 	for _, set := range []map[migrationKey]bool{active, hourly} {
@@ -127,25 +142,21 @@ func dispatchBudget(s *input.Snapshot, j *dispatchJournal, c policy.Candidate, c
 				moves++
 			}
 		}
-		if len(active) >= policyCaps.MaxInFlight {
+		switch {
+		case len(active) >= policyCaps.MaxInFlight:
 			return RejectInFlightCap
-		}
-		if moves >= policyCaps.MaxMovesPerHour {
+		case moves >= policyCaps.MaxMovesPerHour:
 			return RejectHourlyCap
 		}
-	} else {
-		if len(active) > 0 {
-			return RejectInFlightCap
-		}
-		if len(hourly) >= cfg.MaxMigrationsPerHour {
-			return RejectHourlyCap
-		}
-		if j.BackoffUntil != nil && now.Before(*j.BackoffUntil) {
-			return reasonFailureBackoff
-		}
+		return ""
 	}
-	if c.Reason != policy.ReasonNodeUnhealthy && journalNodeCooling(j, c.FromNode, cfg.PerNodeCooldown(), now, existing, c.Reason) {
-		return RejectNodeCooldown
+	switch {
+	case len(active) > 0:
+		return RejectInFlightCap
+	case len(hourly) >= cfg.MaxMigrationsPerHour:
+		return RejectHourlyCap
+	case j.BackoffUntil != nil && now.Before(*j.BackoffUntil):
+		return reasonFailureBackoff
 	}
 	return ""
 }
@@ -187,7 +198,7 @@ func (d *Dispatcher) liveRequestsNow(ctx context.Context) (map[string]bool, erro
 // domain reports whether entry e requests a domain defragmentation move, as
 // its record says.
 func (journal *dispatchJournal) domain(e dispatchEntry) bool {
-	if rec, ok := journal.requestRecords()[e.UUID]; ok {
+	if rec, ok := journal.records.Requests[e.UUID]; ok {
 		return rec.Domain
 	}
 	return payloadIsDomain(e)
@@ -204,7 +215,7 @@ func payloadIsDomain(e dispatchEntry) bool {
 // of those whose entries left it.
 func journalRequests(j *dispatchJournal) map[string]journaledRequest {
 	requests := map[string]journaledRequest{}
-	for id, rec := range j.requestRecords() {
+	for id, rec := range j.records.Requests {
 		if r := (journaledRequest{domain: rec.Domain}); rec.Left != nil {
 			if at := rec.chargedAt(); at != nil {
 				r.at = *at
@@ -326,45 +337,57 @@ const dispatchDomainEntriesMax = dispatchMaxEntries / 2
 // domain moves never withhold an evacuation. Charges and target holdoffs
 // live in the records, which keep them. Other entries stay. It reports
 // whether there is room.
-func (j *dispatchJournal) makeRoom(l lane, now time.Time) bool {
-	domain := l.domain
+func (journal *dispatchJournal) makeRoom(l lane, now time.Time) bool {
 	held := map[string]bool{}
-	for _, e := range failedDefragmentationMoves(j) {
+	for _, e := range failedDefragmentationMoves(journal) {
 		if now.Sub(*e.CompletedAt) < failedMoveHoldoff {
 			held[e.UUID] = true
 		}
 	}
-	full := func() bool {
-		if !domain {
-			return len(j.Entries) >= dispatchMaxEntries
+	holdsNothing := func(e dispatchEntry) bool { return journal.domain(e) && !held[e.UUID] }
+	for journal.full(l) {
+		if journal.evictOldest(holdsNothing) {
+			continue
 		}
-		n := 0
-		for _, e := range j.Entries {
-			if j.domain(e) {
-				n++
-			}
-		}
-		return n >= dispatchDomainEntriesMax || len(j.Entries) >= dispatchMaxEntries
-	}
-	evictable := []func(dispatchEntry) bool{func(e dispatchEntry) bool { return j.domain(e) && !held[e.UUID] }}
-	if !domain {
-		evictable = append(evictable, j.domain)
-	}
-	for _, may := range evictable {
-		for full() {
-			oldest := -1
-			for i, e := range j.Entries {
-				if e.terminal() && may(e) && (oldest < 0 || e.CompletedAt.Before(*j.Entries[oldest].CompletedAt)) {
-					oldest = i
-				}
-			}
-			if oldest < 0 {
-				break
-			}
-			j.Entries = slices.Delete(j.Entries, oldest, oldest+1)
+		if l.domain || !journal.evictOldest(journal.domain) {
+			return false
 		}
 	}
-	return !full()
+	return true
+}
+
+// full reports whether the journal has no room for another entry of lane l:
+// it holds dispatchMaxEntries, or, for a domain move, the domain lane's share.
+func (journal *dispatchJournal) full(l lane) bool {
+	if len(journal.Entries) >= dispatchMaxEntries {
+		return true
+	}
+	if !l.domain {
+		return false
+	}
+	domain := 0
+	for _, e := range journal.Entries {
+		if journal.domain(e) {
+			domain++
+		}
+	}
+	return domain >= dispatchDomainEntriesMax
+}
+
+// evictOldest drops the terminal entry may selects that completed first, and
+// reports whether there was one.
+func (journal *dispatchJournal) evictOldest(may func(dispatchEntry) bool) bool {
+	oldest := -1
+	for i, e := range journal.Entries {
+		if e.terminal() && may(e) && (oldest < 0 || e.CompletedAt.Before(*journal.Entries[oldest].CompletedAt)) {
+			oldest = i
+		}
+	}
+	if oldest < 0 {
+		return false
+	}
+	journal.Entries = slices.Delete(journal.Entries, oldest, oldest+1)
+	return true
 }
 
 // workloadObject is one InferenceService object: a workload deleted and
@@ -436,14 +459,14 @@ func entryTargetHoldoffs(e dispatchEntry) map[string]time.Time {
 func journalPinnedRequests(j *dispatchJournal, now time.Time) map[string]snapshot.PinnedRequest {
 	pinned := map[string]snapshot.PinnedRequest{}
 	for _, e := range j.Entries {
-		if e.terminal() || e.Phase == dispatchPrepared && e.LastAttempt == nil {
+		if e.terminal() || (e.Phase == dispatchPrepared && e.LastAttempt == nil) {
 			continue
 		}
-		if pin, ok := entryPin(e, j.requestRecords()[e.UUID].Nodes); ok {
+		if pin, ok := entryPin(e, j.records.Requests[e.UUID].Nodes); ok {
 			pinned[e.UUID] = pin.pinned()
 		}
 	}
-	for id, rec := range j.requestRecords() {
+	for id, rec := range j.records.Requests {
 		if rec.Receiver != nil && now.Sub(*rec.CompletedSeen) < completedPinSettle {
 			pinned[id] = rec.Receiver.pinned()
 		}
@@ -455,9 +478,7 @@ func journalPinnedRequests(j *dispatchJournal, now time.Time) map[string]snapsho
 // and its records: the latest when several moves into a target failed.
 func journalTargetHoldoffs(j *dispatchJournal) map[string]time.Time {
 	holdoffs := map[string]time.Time{}
-	if j.records != nil {
-		maps.Copy(holdoffs, j.records.Targets)
-	}
+	maps.Copy(holdoffs, j.records.Targets)
 	for _, e := range j.Entries {
 		for key, until := range entryTargetHoldoffs(e) {
 			if until.After(holdoffs[key]) {
@@ -491,7 +512,7 @@ func existingUUID(e *dispatchEntry) string {
 // for reason: a request that never ran starts none, and a domain move none
 // for an evacuation.
 func (journal *dispatchJournal) leavesCooldown(e dispatchEntry, reason string) bool {
-	return !e.dead() && (defragmentationCause(reason) || !journal.domain(e))
+	return !e.neverRan() && (defragmentationCause(reason) || !journal.domain(e))
 }
 
 func journalNodeCooling(j *dispatchJournal, node string, window time.Duration, now time.Time, existing *dispatchEntry, reason string) bool {

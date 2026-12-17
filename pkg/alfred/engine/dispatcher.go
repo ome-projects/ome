@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -99,8 +98,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	// Evacuations and the other moves go first: no read of a domain entry,
 	// however slow, takes their share of the deadline. A domain entry not yet
 	// read keeps its slot, and its workload is busy for this pass.
-	first := func(e dispatchEntry) bool { return !j.domain(e) }
-	cm, j, reports, err := d.reconcileLane(otherCtx, cm, j, arbiter, first)
+	cm, j, reports, err := d.reconcileLane(otherCtx, cm, j, arbiter, serialLane)
 	if err != nil {
 		return out, withholdDecisions(decisions, reasonJournalUnavailable)
 	}
@@ -112,7 +110,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	for _, e := range reports {
 		out, decisions = reportDispatchEntry(out, decisions, e)
 	}
-	out, decisions = d.dispatchLane(otherCtx, &lanePass{lane: otherLane, observed: observed, cfg: cfg, arbiter: arbiter, cm: cm, j: j, out: out, decisions: decisions})
+	out, decisions = d.dispatchLane(otherCtx, &lanePass{lane: serialLane, observed: observed, cfg: cfg, arbiter: arbiter, cm: cm, j: j, out: out, decisions: decisions})
 	if !domainLane.hasWork(j, decisions) {
 		return out, decisions
 	}
@@ -122,8 +120,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		return out, domainLane.withhold(decisions, reasonJournalUnavailable)
 	}
 	syncBreakers(arbiter.Ledger, cm, d.now())
-	rest := func(e dispatchEntry) bool { return !first(e) }
-	if cm, j, reports, err = d.reconcileLane(ctx, cm, j, arbiter, rest); err != nil {
+	if cm, j, reports, err = d.reconcileLane(ctx, cm, j, arbiter, domainLane); err != nil {
 		return out, domainLane.withhold(decisions, reasonJournalUnavailable)
 	}
 	d.countUnresolved(j)
@@ -136,34 +133,41 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	return d.dispatchLane(ctx, &lanePass{lane: domainLane, observed: observed, cfg: cfg, arbiter: arbiter, cm: cm, j: j, out: out, decisions: decisions})
 }
 
-// reconcileLane reconciles the journal's unresolved entries want selects and
-// writes what changed. The outcomes count, in the Ledger and in the journal's
-// breaker checkpoints, only if the write that records them succeeds. A domain
-// defragmentation move's outcome counts toward its own breaker.
-func (d *Dispatcher) reconcileLane(ctx context.Context, cm *corev1.ConfigMap, j *dispatchJournal, arbiter *Arbiter, want func(dispatchEntry) bool) (*corev1.ConfigMap, *dispatchJournal, []dispatchEntry, error) {
+// reconcileLane reconciles the journal's unresolved entries owned by lane l
+// and writes what changed. The outcomes count, in the Ledger and in the
+// journal's breaker checkpoints, only if the write that records them succeeds.
+// A domain defragmentation move's outcome counts toward its own breaker.
+func (d *Dispatcher) reconcileLane(ctx context.Context, cm *corev1.ConfigMap, j *dispatchJournal, arbiter *Arbiter, l lane) (*corev1.ConfigMap, *dispatchJournal, []dispatchEntry, error) {
 	before := *j
 	before.Entries = slices.Clone(j.Entries)
-	records := maps.Clone(j.requestRecords())
-	reports := d.reconcileDispatches(ctx, j, want)
-	if reflect.DeepEqual(before, *j) && reflect.DeepEqual(records, j.requestRecords()) {
+	records := maps.Clone(j.records.Requests)
+	reports := d.reconcileDispatches(ctx, j, func(e dispatchEntry) bool { return l.owns(j, e) })
+	if reflect.DeepEqual(before, *j) && reflect.DeepEqual(records, j.records.Requests) {
 		return cm, j, reports, nil
 	}
-	j.settle(d.now())
-	if arbiter.Ledger == nil {
-		if err := d.saveJournal(ctx, cm, j); err != nil {
-			return nil, nil, nil, err
-		}
-	} else {
-		breaker, domainBreaker := countOutcomes(j, arbiter.Ledger, reports, d.now())
-		if err := d.saveJournalWithBreakers(ctx, cm, j, breaker, domainBreaker); err != nil {
-			return nil, nil, nil, err
-		}
-		arbiter.Ledger.setBreaker(breaker)
-		arbiter.Ledger.domainBreaker = domainBreaker
+	j.syncRecords(d.now())
+	if err := d.saveCounted(ctx, cm, j, arbiter.Ledger, reports, d.now()); err != nil {
+		return nil, nil, nil, err
 	}
 	// A successful CAS also refreshes resourceVersion for another write below.
 	cm, j, err := d.loadJournal(ctx)
 	return cm, j, reports, err
+}
+
+// saveCounted writes journal j and, in the same write, checkpoints the
+// breakers with the outcomes of es counted. Ledger l takes those counts only
+// if the write succeeds.
+func (d *Dispatcher) saveCounted(ctx context.Context, cm *corev1.ConfigMap, j *dispatchJournal, l *Ledger, es []dispatchEntry, now time.Time) error {
+	if l == nil {
+		return d.saveJournal(ctx, cm, j)
+	}
+	breaker, domainBreaker := countOutcomes(j, l, es, now)
+	if err := d.saveJournalWithBreakers(ctx, cm, j, breaker, domainBreaker); err != nil {
+		return err
+	}
+	l.setBreaker(breaker)
+	l.domainBreaker = domainBreaker
+	return nil
 }
 
 // pinnedNodes is how many nodes the replacement of a candidate with a required
@@ -180,7 +184,7 @@ func pinnedNodes(c policy.Candidate) int {
 func (d *Dispatcher) loadJournal(ctx context.Context) (*corev1.ConfigMap, *dispatchJournal, error) {
 	cm, j, err := loadDispatchJournal(ctx, d.Reader, d.Namespace)
 	if err != nil {
-		d.unresolvedUnknown()
+		d.resetUnresolvedGauge()
 	}
 	return cm, j, err
 }
@@ -188,21 +192,21 @@ func (d *Dispatcher) loadJournal(ctx context.Context) (*corev1.ConfigMap, *dispa
 // saveJournal writes the journal. A failed write may have committed, so it
 // leaves what is unresolved unknown too.
 func (d *Dispatcher) saveJournal(ctx context.Context, cm *corev1.ConfigMap, j *dispatchJournal) error {
-	return d.unknownOnError(saveDispatchJournal(ctx, d.Client, cm, j))
+	return d.resetUnresolvedGaugeOnError(saveDispatchJournal(ctx, d.Client, cm, j))
 }
 
 func (d *Dispatcher) saveJournalWithBreakers(ctx context.Context, cm *corev1.ConfigMap, j *dispatchJournal, breaker, domainBreaker breakerState) error {
-	return d.unknownOnError(saveDispatchJournalWithBreakers(ctx, d.Client, cm, j, breaker, domainBreaker))
+	return d.resetUnresolvedGaugeOnError(saveDispatchJournalWithBreakers(ctx, d.Client, cm, j, breaker, domainBreaker))
 }
 
-func (d *Dispatcher) unknownOnError(err error) error {
+func (d *Dispatcher) resetUnresolvedGaugeOnError(err error) error {
 	if err != nil {
-		d.unresolvedUnknown()
+		d.resetUnresolvedGauge()
 	}
 	return err
 }
 
-func (d *Dispatcher) unresolvedUnknown() {
+func (d *Dispatcher) resetUnresolvedGauge() {
 	if d.Metrics != nil {
 		d.Metrics.DispatchUnresolvedRequests.Reset()
 	}
@@ -235,7 +239,7 @@ func (d *Dispatcher) countUnresolved(j *dispatchJournal) {
 // request (requestRecord.Counted), on copies of l's breakers, which it
 // returns for the write that checkpoints them.
 func countOutcomes(j *dispatchJournal, l *Ledger, es []dispatchEntry, now time.Time) (breaker, domainBreaker breakerState) {
-	breaker, domainBreaker = l.breaker(), l.domainBreakerState()
+	breaker, domainBreaker = l.breaker(), l.domainBreaker.clone()
 	for _, e := range es {
 		success, counts := breakerOutcome(e)
 		rec := j.records.Requests[e.UUID]
@@ -243,7 +247,7 @@ func countOutcomes(j *dispatchJournal, l *Ledger, es []dispatchEntry, now time.T
 			continue
 		}
 		rec.Counted = true
-		j.records.Requests[e.UUID] = rec
+		j.setRecord(e.UUID, rec)
 		if j.domain(e) {
 			domainBreaker.record(success, now)
 		} else {
@@ -264,9 +268,12 @@ func (d *Dispatcher) refreshLedger(j *dispatchJournal, arbiter *Arbiter) bool {
 	l := arbiter.Ledger
 	held, requests := l.failedMoves, l.requests
 	l.load(j, d.now())
-	heldChanged := (len(held) != 0 || len(l.failedMoves) != 0) && !reflect.DeepEqual(held, l.failedMoves)
-	requestsChanged := (len(requests) != 0 || len(l.requests) != 0) && !reflect.DeepEqual(requests, l.requests)
-	return heldChanged || requestsChanged
+	return mapsDiffer(held, l.failedMoves) || mapsDiffer(requests, l.requests)
+}
+
+// mapsDiffer reports whether a and b differ, treating nil and empty as equal.
+func mapsDiffer[K comparable, V any](a, b map[K]V) bool {
+	return (len(a) != 0 || len(b) != 0) && !reflect.DeepEqual(a, b)
 }
 
 // readmitDomainMoves takes from admitted the new admission of each domain move
@@ -339,48 +346,49 @@ func (d *Dispatcher) admit(observed *snapshot.ClusterSnapshot, candidates []poli
 	decisions := arbiter.Admit(observed, candidates, cfg, d.now())
 	for i := range decisions {
 		if decisions[i].Admitted {
-			decisions[i].DispatchStatus = "withheld"
+			decisions[i].DispatchStatus = dispatchWithheld
 			decisions[i].DispatchReason = reasonExecutionDisabled
 		}
 	}
 	return decisions
 }
 
-func (d *Dispatcher) executionEnabled(ctx context.Context, cfg *config.Config) error {
-	if (d.Options.APIVersion != snapshot.MigrationRequestV1 && d.Options.APIVersion != snapshot.MigrationRequestV2) || cfg.Mode != config.ModeExecute || cfg.OMENativeMigrationEnabled == nil || !*cfg.OMENativeMigrationEnabled {
-		return errors.New(reasonExecutionDisabled)
+// KnownMigrationAPIVersion reports whether version is a migration request API
+// version Alfred can dispatch.
+func KnownMigrationAPIVersion(version string) bool {
+	return version == snapshot.MigrationRequestV1 || version == snapshot.MigrationRequestV2
+}
+
+// executionGate returns why execution is withheld, or "".
+func (d *Dispatcher) executionGate(ctx context.Context, cfg *config.Config) string {
+	switch {
+	case !KnownMigrationAPIVersion(d.Options.APIVersion) || cfg.Mode != config.ModeExecute ||
+		cfg.OMENativeMigrationEnabled == nil || !*cfg.OMENativeMigrationEnabled:
+		return reasonExecutionDisabled
+	case d.Options.AcknowledgementTimeout <= 0 || d.Options.AcknowledgementTimeout > time.Hour ||
+		d.Options.FailureBackoff <= 0 || d.Options.FailureBackoff > time.Hour:
+		return reasonInvalidDispatchOptions
+	case !dispatchConfigCooldownsValid(cfg):
+		return reasonInvalidCooldown
+	case d.Store != nil && d.Store.Get() != cfg:
+		return reasonConfigurationChanged
+	case len(d.Policies) == 0:
+		return reasonPolicyReplayUnavailable
+	case ctx.Err() != nil:
+		return reasonDispatchDeadline
+	case d.MaintenanceFence != nil && d.MaintenanceFence() != nil:
+		return reasonMaintenanceCordonFailed
+	case d.Guard == nil || d.Guard(ctx) != nil:
+		return reasonGuardUnavailable
+	default:
+		return ""
 	}
-	if d.Options.AcknowledgementTimeout <= 0 || d.Options.AcknowledgementTimeout > time.Hour || d.Options.FailureBackoff <= 0 || d.Options.FailureBackoff > time.Hour {
-		return errors.New(reasonInvalidDispatchOptions)
-	}
-	if !dispatchConfigCooldownsValid(cfg) {
-		return errors.New(reasonInvalidCooldown)
-	}
-	if d.Store != nil && d.Store.Get() != cfg {
-		return errors.New(reasonConfigurationChanged)
-	}
-	if len(d.Policies) == 0 {
-		return errors.New(reasonPolicyReplayUnavailable)
-	}
-	if ctx.Err() != nil {
-		return errors.New(reasonDispatchDeadline)
-	}
-	if d.MaintenanceFence != nil && d.MaintenanceFence() != nil {
-		return errors.New(reasonMaintenanceCordonFailed)
-	}
-	if d.Guard == nil {
-		return errors.New(reasonGuardUnavailable)
-	}
-	if err := d.Guard(ctx); err != nil {
-		return errors.New(reasonGuardUnavailable)
-	}
-	return nil
 }
 
 func withholdDecisions(ds []Decision, reason string) []Decision {
 	for i := range ds {
-		if ds[i].Admitted && (ds[i].DispatchStatus == "" || ds[i].DispatchStatus == "withheld") {
-			ds[i].DispatchStatus = "withheld"
+		if ds[i].Admitted && (ds[i].DispatchStatus == "" || ds[i].DispatchStatus == dispatchWithheld) {
+			ds[i].DispatchStatus = dispatchWithheld
 			ds[i].DispatchReason = reason
 		}
 	}
@@ -417,7 +425,7 @@ func reportDispatchEntry(cs []policy.Candidate, ds []Decision, e dispatchEntry) 
 	c := entryCandidate(e)
 	status := e.Phase
 	if status == dispatchPrepared {
-		status = "withheld"
+		status = dispatchWithheld
 	}
 	decision := Decision{Candidate: c, Admitted: true, DispatchStatus: status, RequestUUID: e.UUID, DispatchReason: e.Reason}
 	for i := range ds {

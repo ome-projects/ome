@@ -3,9 +3,12 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,9 +22,6 @@ import (
 	"sigs.k8s.io/ome/pkg/alfred/scheduling"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-
-	"strings"
-	"sync/atomic"
 )
 
 // pinnedFixture is dispatchFixture with its candidate made the domain move
@@ -45,22 +45,25 @@ func pinnedFixture(t *testing.T, gang bool) (*Dispatcher, *dispatchClient, *snap
 	return d, cl, snap, c, cfg, a
 }
 
-// addWaitingGang creates the unbound, unschedulable pods of a gang that
-// waits for room, as the scheduler leaves them.
-func addWaitingGang(t *testing.T, cl client.Client, members int) {
+// addPendingPodGroup creates scheduler-only unschedulable pods carrying the
+// pod-group label (distinct from the InferenceService-labeled beneficiary pod
+// created by addBeneficiaryGang).
+func addPendingPodGroup(t *testing.T, cl client.Client, namespace, group string, members int) {
 	t.Helper()
 	for i := range members {
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "waiting", Name: fmt.Sprintf("gang-%d", i), UID: types.UID(fmt.Sprintf("gang-%d", i)),
-				Labels: map[string]string{"scheduling.x-k8s.io/pod-group": "gang"}},
+		name := fmt.Sprintf("%s-%d", group, i)
+		createObject(t, cl, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: namespace,
+				Name:      name,
+				UID:       types.UID(namespace + "-" + name),
+				Labels:    map[string]string{"scheduling.x-k8s.io/pod-group": group},
+			},
 			Spec: corev1.PodSpec{SchedulerName: "ome-scheduler", Containers: []corev1.Container{{Name: "model", Image: "example.invalid/model:v1",
 				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")}}}}},
 			Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{
 				{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}},
-		}
-		if err := cl.Create(context.Background(), pod); err != nil {
-			t.Fatal(err)
-		}
+		})
 	}
 }
 
@@ -83,11 +86,45 @@ func addBeneficiaryGang(t *testing.T, cl client.Client, namespace, name string) 
 
 func onlyJournalEntry(t *testing.T, cl client.Client) dispatchEntry {
 	t.Helper()
-	_, j, err := loadDispatchJournal(context.Background(), cl, "ome")
-	if err != nil || len(j.Entries) != 1 {
-		t.Fatalf("journal = %+v, %v; want one entry", j, err)
+	j := loadedJournal(t, cl)
+	if len(j.Entries) != 1 {
+		t.Fatalf("journal = %+v, want one entry", j.Entries)
 	}
 	return j.Entries[0]
+}
+
+func journalEntry(t *testing.T, cl client.Client, id string) dispatchEntry {
+	t.Helper()
+	entries := loadedJournal(t, cl).Entries
+	for _, e := range entries {
+		if e.UUID == id {
+			return e
+		}
+	}
+	t.Fatalf("missing journal entry %q in %+v", id, entries)
+	return dispatchEntry{}
+}
+
+func decodeEntryRequest(t *testing.T, e dispatchEntry) migrationRequest {
+	t.Helper()
+	req, err := requestForEntry(e)
+	if err != nil {
+		t.Fatalf("decode request %s: %v", e.UUID, err)
+	}
+	return req
+}
+
+func assertRequiredTarget(t *testing.T, req migrationRequest, key string, values ...string) {
+	t.Helper()
+	if req.RequiredTarget == nil {
+		t.Fatalf("required target = nil, want %s=%v", key, values)
+	}
+	if req.RequiredTarget.TopologyKey != key {
+		t.Errorf("topology key = %q, want %q", req.RequiredTarget.TopologyKey, key)
+	}
+	if !slices.Equal(req.RequiredTarget.Values, values) {
+		t.Errorf("target values = %v, want %v", req.RequiredTarget.Values, values)
+	}
 }
 
 // TestPinnedMoveIsSubmittedWhileAGangWaits: the gang a pinned move makes room
@@ -95,22 +132,27 @@ func onlyJournalEntry(t *testing.T, cl client.Client) dispatchEntry {
 // pinned move is not simulated and is submitted as a version 2 request.
 func TestPinnedMoveIsSubmittedWhileAGangWaits(t *testing.T) {
 	d, cl, snap, c, cfg, a := pinnedFixture(t, false)
-	addWaitingGang(t, cl.Client, 32)
+	addPendingPodGroup(t, cl.Client, "waiting", "gang", 32)
 	_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
 	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || cl.patches != 1 {
 		t.Fatalf("pinned move while a gang waits: %+v patches=%d, want submitted once", got, cl.patches)
 	}
-	e := onlyJournalEntry(t, cl.Client)
-	req, err := requestForEntry(e)
-	if err != nil || req.SchemaVersion != "v2" || req.RequiredTarget == nil || req.RequiredTarget.TopologyKey != "topology.kubernetes.io/zone" ||
-		req.RequiredTarget.Values[0] != "target-zone" || req.PlacementTimeoutSeconds != 300 || len(req.HintTargetNodes) != 1 || req.HintTargetNodes[0] != "target" {
-		t.Fatalf("written request = %+v, %v; want version 2 pinned to target-zone with the hint", req, err)
+	req := decodeEntryRequest(t, onlyJournalEntry(t, cl.Client))
+	if req.SchemaVersion != "v2" {
+		t.Errorf("version = %q, want v2", req.SchemaVersion)
+	}
+	assertRequiredTarget(t, req, "topology.kubernetes.io/zone", "target-zone")
+	if req.PlacementTimeoutSeconds != 300 {
+		t.Errorf("timeout = %d, want 300", req.PlacementTimeoutSeconds)
+	}
+	if !slices.Equal(req.HintTargetNodes, []string{"target"}) {
+		t.Errorf("hints = %v, want [target]", req.HintTargetNodes)
 	}
 
 	// The control: the same move without a required target is simulated, and
-	// the waiting gang's pending pod group withholds it.
+	// the pending pod group withholds it.
 	d, cl, snap, c, cfg, a = pinnedFixture(t, false)
-	addWaitingGang(t, cl.Client, 32)
+	addPendingPodGroup(t, cl.Client, "waiting", "gang", 32)
 	c.RequiredTarget, c.PlacementTimeout = nil, 0
 	d.Policies = []policy.Policy{&stubPolicy{out: []policy.Candidate{c}}}
 	d.Simulator = simulationFunc(func(_ context.Context, r scheduling.Request) (scheduling.Result, error) {
@@ -154,7 +196,7 @@ func TestPinnedMoveNeedsNoSimulator(t *testing.T) {
 
 // touchSourceNodeAfterFirstRead changes the source Node after the first
 // capture read it, as a busy cluster changes its objects during a preflight.
-func touchSourceNodeAfterFirstRead(t *testing.T, cl client.WithWatch) client.Reader {
+func touchSourceNodeAfterFirstRead(t *testing.T, cl client.WithWatch, touched *bool) client.Reader {
 	reads := 0
 	return interceptor.NewClient(cl, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -173,6 +215,7 @@ func touchSourceNodeAfterFirstRead(t *testing.T, cl client.WithWatch) client.Rea
 				if err := c.Update(ctx, &node); err != nil {
 					t.Fatal(err)
 				}
+				*touched = true
 			}
 			return nil
 		},
@@ -185,8 +228,12 @@ func touchSourceNodeAfterFirstRead(t *testing.T, cl client.WithWatch) client.Rea
 func TestPinnedMoveIgnoresSchedulingStateChanges(t *testing.T) {
 	d, cl, snap, c, cfg, a := pinnedFixture(t, false)
 	d.CacheReader = cl.Client
-	d.Reader = touchSourceNodeAfterFirstRead(t, cl.Client.(client.WithWatch))
+	var touched bool
+	d.Reader = touchSourceNodeAfterFirstRead(t, cl.Client.(client.WithWatch), &touched)
 	_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+	if !touched {
+		t.Fatal("pinned preflight never read and changed source Node")
+	}
 	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || cl.patches != 1 {
 		t.Fatalf("pinned move after the source Node changed: %+v patches=%d, want submitted", got, cl.patches)
 	}
@@ -195,8 +242,12 @@ func TestPinnedMoveIgnoresSchedulingStateChanges(t *testing.T) {
 	c = tpuSliceCandidate(c)
 	d.Policies = []policy.Policy{&stubPolicy{out: []policy.Candidate{c}}}
 	d.CacheReader = cl.Client
-	d.Reader = touchSourceNodeAfterFirstRead(t, cl.Client.(client.WithWatch))
+	touched = false
+	d.Reader = touchSourceNodeAfterFirstRead(t, cl.Client.(client.WithWatch), &touched)
 	_, decisions = d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+	if !touched {
+		t.Fatal("TPU slice preflight never read and changed source Node")
+	}
 	if got := decisionFor(t, decisions, "prod/a"); got.DispatchReason != "SchedulingStateChanged" || cl.patches != 0 {
 		t.Fatalf("TPU slice move after the source Node changed: %+v patches=%d, want withheld SchedulingStateChanged", got, cl.patches)
 	}
@@ -300,8 +351,14 @@ func TestPinnedMoveCoolsOnlyItsSourceNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(e.Targets) != 0 || !journalNodeCooling(j, "source", cfg.PerNodeCooldown(), testNow, nil, policy.ReasonDomainFragmentation) || journalNodeCooling(j, "target", cfg.PerNodeCooldown(), testNow, nil, policy.ReasonDomainFragmentation) {
-		t.Fatalf("targets %v: want none, the source cooling and the hinted node not", e.Targets)
+	if len(e.Targets) != 0 {
+		t.Errorf("recorded targets = %v, want none", e.Targets)
+	}
+	if !journalNodeCooling(j, "source", cfg.PerNodeCooldown(), testNow, nil, policy.ReasonDomainFragmentation) {
+		t.Errorf("source node not cooling")
+	}
+	if journalNodeCooling(j, "target", cfg.PerNodeCooldown(), testNow, nil, policy.ReasonDomainFragmentation) {
+		t.Errorf("hinted target node cooling")
 	}
 
 	var ir v1beta1.InferenceReplica
@@ -356,7 +413,7 @@ func TestRunOnceRequestsAPinnedDomainMove(t *testing.T) {
 		t.Fatal("a pinned move must not be simulated")
 		return scheduling.Result{}, nil
 	})
-	addWaitingGang(t, cl.Client, 32)
+	addPendingPodGroup(t, cl.Client, "waiting", "gang", 32)
 	observed, err := d.freshObservation(context.Background(), loop.Store.Get())
 	if err != nil {
 		t.Fatal(err)
@@ -366,11 +423,14 @@ func TestRunOnceRequestsAPinnedDomainMove(t *testing.T) {
 	if cl.patches != 1 {
 		t.Fatalf("%d InferenceService patches, want the pinned move requested once", cl.patches)
 	}
-	req, err := requestForEntry(onlyJournalEntry(t, cl.Client))
-	if err != nil || req.SchemaVersion != "v2" || req.Reason != policy.ReasonDomainFragmentation || req.RequiredTarget == nil ||
-		req.RequiredTarget.TopologyKey != "topology.kubernetes.io/zone" || req.RequiredTarget.Values[0] != "target-zone" {
-		t.Fatalf("written request = %+v, %v; want a version 2 domain move pinned to target-zone", req, err)
+	req := decodeEntryRequest(t, onlyJournalEntry(t, cl.Client))
+	if req.SchemaVersion != "v2" {
+		t.Errorf("version = %q, want v2", req.SchemaVersion)
 	}
+	if req.Reason != policy.ReasonDomainFragmentation {
+		t.Errorf("reason = %q, want %q", req.Reason, policy.ReasonDomainFragmentation)
+	}
+	assertRequiredTarget(t, req, "topology.kubernetes.io/zone", "target-zone")
 }
 
 // A prepared version 2 request must not be written by an Alfred restarted
@@ -386,9 +446,9 @@ func TestAPinnedRetryIsNotWrittenWithMigrationAPIV1(t *testing.T) {
 	d.Options.APIVersion = "v1"
 	snap.OMENativeExecutor.WireVersion = "v1"
 	_, decisions := d.Execute(context.Background(), snap, nil, cfg, &Arbiter{Ledger: NewLedger()})
-	if got := decisionFor(t, decisions, "prod/a"); cl.patches != 1 || len(ownerRequests(t, cl.Client, "a")) != 0 || got.DispatchReason != RejectMigrationAPIVersion {
+	if got := decisionFor(t, decisions, "prod/a"); cl.patches != 1 || len(requestsOn(t, cl.Client, "a")) != 0 || got.DispatchReason != RejectMigrationAPIVersion {
 		t.Fatalf("retry with migration API v1: %+v patches=%d requests=%v, want withheld %s and nothing written",
-			got, cl.patches, ownerRequests(t, cl.Client, "a"), RejectMigrationAPIVersion)
+			got, cl.patches, requestsOn(t, cl.Client, "a"), RejectMigrationAPIVersion)
 	}
 }
 
@@ -527,11 +587,25 @@ func TestATimeoutOnlyMoveIsStillSimulated(t *testing.T) {
 	simulated := 0
 	d.Simulator = feasibleSimulator(&simulated)
 	_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != dispatchSubmitted {
+		t.Fatalf("decision = %+v, want submitted", got)
+	}
+	if simulated == 0 {
+		t.Errorf("simulated = 0, want > 0")
+	}
 	e := onlyJournalEntry(t, cl.Client)
-	req, err := requestForEntry(e)
-	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || simulated == 0 || len(e.Targets) == 0 ||
-		err != nil || req.SchemaVersion != "v2" || req.RequiredTarget != nil || req.PlacementTimeoutSeconds != 300 {
-		t.Fatalf("timeout-only move: %+v simulated=%d targets=%v request=%+v, %v; want simulated and submitted as version 2", got, simulated, e.Targets, req, err)
+	if len(e.Targets) == 0 {
+		t.Errorf("recorded targets = nil, want simulated target")
+	}
+	req := decodeEntryRequest(t, e)
+	if req.SchemaVersion != "v2" {
+		t.Errorf("version = %q, want v2", req.SchemaVersion)
+	}
+	if req.RequiredTarget != nil {
+		t.Errorf("required target = %+v, want nil", req.RequiredTarget)
+	}
+	if req.PlacementTimeoutSeconds != 300 {
+		t.Errorf("timeout = %d, want 300", req.PlacementTimeoutSeconds)
 	}
 }
 
@@ -564,7 +638,9 @@ func TestAJournalEntryKeepsEveryTargetValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := entryCandidate(e).RequiredTarget; got == nil || len(got.Values) != 2 || got.Values[1] != "r8" || !strings.Contains(e.Payload, `"values":["r7","r8"]`) {
-		t.Fatalf("entry %s maps to target %+v, want both values", e.Payload, got)
+	req := decodeEntryRequest(t, e)
+	assertRequiredTarget(t, req, c.RequiredTarget.TopologyKey, "r7", "r8")
+	if diff := cmp.Diff(c.RequiredTarget, entryCandidate(e).RequiredTarget); diff != "" {
+		t.Errorf("candidate required target (-want +got):\n%s", diff)
 	}
 }

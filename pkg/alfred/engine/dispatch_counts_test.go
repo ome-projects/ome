@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -23,29 +24,27 @@ import (
 // timeout and the day its beneficiary counts it run from that write, not
 // from when the move was prepared.
 func TestADelayedRetryGetsItsOwnClocks(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t)
-	now := testNow
-	d.Now = func() time.Time { return now }
-	cl.failBeforeApply = true
-	clockedPass(t, d, cfg, a, &now, 0, moves[0])
-	cl.failBeforeApply = false
-	a = &Arbiter{Ledger: NewLedger()}
-	clockedPass(t, d, cfg, a, &now, 5*time.Minute, moves[0])
-	e := onlyJournalEntry(t, cl.Client)
-	if e.Phase != dispatchSubmitted || !e.LastAttempt.Equal(now) {
+	f := newDomainCase(t)
+	f.cl.failBeforeApply = true
+	f.runPlanAt(t, 0, f.moves[0])
+	f.cl.failBeforeApply = false
+	f.leader = &Arbiter{Ledger: NewLedger()}
+	f.runPlanAt(t, 5*time.Minute, f.moves[0])
+	e := onlyJournalEntry(t, f.cl.Client)
+	if e.Phase != dispatchSubmitted || !e.LastAttempt.Equal(f.now) {
 		t.Fatalf("retry: %+v, want the request submitted now", e)
 	}
-	clockedPass(t, d, cfg, a, &now, 6*time.Minute)
-	if e := onlyJournalEntry(t, cl.Client); e.Phase != dispatchSubmitted {
+	f.runPlanAt(t, 6*time.Minute)
+	if e := onlyJournalEntry(t, f.cl.Client); e.Phase != dispatchSubmitted {
 		t.Fatalf("a minute after the write: %+v, want it still waiting for its acknowledgement", e)
 	}
-	acceptRequest(t, cl.Client, "a", e.UUID, "source", testNow.Add(6*time.Minute))
-	clockedPass(t, d, cfg, a, &now, 7*time.Minute)
+	acceptRequest(t, f.cl.Client, "a", e.UUID, "source", testNow.Add(6*time.Minute))
+	f.runPlanAt(t, 7*time.Minute)
 	l := NewLedger()
-	if _, err := d.LoadLedger(context.Background(), l); err != nil {
+	if _, err := f.d.LoadLedger(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.BeneficiaryMoves(testNow.Add(24*time.Hour + time.Minute))[moves[0].Beneficiary]; got != 1 {
+	if got := l.BeneficiaryMoves(testNow.Add(24*time.Hour + time.Minute))[f.moves[0].Beneficiary]; got != 1 {
 		t.Fatalf("a day and a minute after the move was prepared, its beneficiary counts %d moves, want 1", got)
 	}
 }
@@ -54,18 +53,17 @@ func TestADelayedRetryGetsItsOwnClocks(t *testing.T) {
 // prepared and the leader stops before writing it. A new leader retries it:
 // its own reservation does not use up the hour it needs.
 func TestAPreparedRetryIsSentAtTheHourlyCap(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t)
-	cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 1
-	now := testNow
-	d.Now = func() time.Time { return now }
-	cl.failJournalAt = 2
-	clockedPass(t, d, cfg, a, &now, 0, moves[0])
-	cl.failJournalAt = 0
-	first := onlyJournalEntry(t, cl.Client)
-	if first.LastAttempt != nil || cl.patches != 0 {
-		t.Fatalf("entry %+v patches=%d, want a prepared move never written", first, cl.patches)
+	f := newDomainCase(t)
+	f.cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 1
+	f.cl.failAttemptWrite()
+	f.runPlanAt(t, 0, f.moves[0])
+	f.cl.clearFaults()
+	first := onlyJournalEntry(t, f.cl.Client)
+	if first.Phase != dispatchPrepared || first.LastAttempt != nil || f.cl.patches != 0 {
+		t.Fatalf("entry %+v patches=%d, want a prepared move never written", first, f.cl.patches)
 	}
-	got := decisionFor(t, clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, time.Minute, moves[0]), "prod/a")
+	f.leader = &Arbiter{Ledger: NewLedger()}
+	got := decisionFor(t, f.runPlanAt(t, time.Minute, f.moves[0]), "prod/a")
 	if got.DispatchStatus != "submitted" || got.RequestUUID != first.UUID {
 		t.Fatalf("retry: %+v, want the prepared request submitted", got)
 	}
@@ -77,26 +75,28 @@ func TestAPreparedRetryIsSentAtTheHourlyCap(t *testing.T) {
 func TestARetryKeepsItsBeneficiary(t *testing.T) {
 	for _, gang := range []string{"waiting/gang-b/engine/0@source", "waiting/gang-a/engine/0@source"} {
 		t.Run(gang, func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t)
-			moves[0].Beneficiary = "waiting/gang-a/engine/0@source"
-			addBeneficiaryGang(t, cl.Client, "waiting", "gang-a")
-			addBeneficiaryGang(t, cl.Client, "waiting", "gang-b")
-			now := testNow
-			d.Now = func() time.Time { return now }
-			cl.failJournalAt = 2
-			clockedPass(t, d, cfg, a, &now, 0, moves[0])
-			cl.failJournalAt = 0
-			first := onlyJournalEntry(t, cl.Client)
-			moves[0].Beneficiary = gang
-			got := decisionFor(t, clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, time.Minute, moves[0]), "prod/a")
-			if rec := loadedJournal(t, cl.Client).records.Requests[first.UUID]; rec.Beneficiary != "waiting/gang-a/engine/0@source" {
+			f := newDomainCase(t)
+			f.moves[0].Beneficiary = "waiting/gang-a/engine/0@source"
+			addBeneficiaryGang(t, f.cl.Client, "waiting", "gang-a")
+			addBeneficiaryGang(t, f.cl.Client, "waiting", "gang-b")
+			f.cl.failAttemptWrite()
+			f.runPlanAt(t, 0, f.moves[0])
+			f.cl.clearFaults()
+			first := onlyJournalEntry(t, f.cl.Client)
+			if first.Phase != dispatchPrepared || first.LastAttempt != nil || f.cl.patches != 0 {
+				t.Fatalf("fixture: entry %+v patches=%d, want prepared and unwritten", first, f.cl.patches)
+			}
+			f.moves[0].Beneficiary = gang
+			f.leader = &Arbiter{Ledger: NewLedger()}
+			got := decisionFor(t, f.runPlanAt(t, time.Minute, f.moves[0]), "prod/a")
+			if rec := loadedJournal(t, f.cl.Client).records.Requests[first.UUID]; rec.Beneficiary != "waiting/gang-a/engine/0@source" {
 				t.Fatalf("record %+v, want the request still for gang-a", rec)
 			}
 			if gang == "waiting/gang-a/engine/0@source" && got.DispatchStatus != "submitted" {
 				t.Fatalf("retry for its own gang: %+v, want submitted", got)
 			}
-			if gang != "waiting/gang-a/engine/0@source" && (got.DispatchReason != "PolicyNoLongerEligible" || cl.patches != 0) {
-				t.Fatalf("retry planned for another gang: %+v patches=%d, want withheld PolicyNoLongerEligible", got, cl.patches)
+			if gang != "waiting/gang-a/engine/0@source" && (got.DispatchReason != "PolicyNoLongerEligible" || f.cl.patches != 0) {
+				t.Fatalf("retry planned for another gang: %+v patches=%d, want withheld PolicyNoLongerEligible", got, f.cl.patches)
 			}
 		})
 	}
@@ -112,46 +112,56 @@ func (p replanPolicy) Evaluate(s *snapshot.ClusterSnapshot, _ *config.Config) []
 	return p.eval(s)
 }
 
-// TestTheNextReplaySeesThisPassesRequests: a policy allows one domain per
-// gang. Two moves are planned for two gangs in two domains; once the first is
-// requested, the fresh plan gives the second to the first gang. Its replay
-// sees the first request, so the first gang does not get a second domain.
+// TestTheNextReplaySeesThisPassesRequests: once the first planned move is
+// written, the second move's replay observes the active migration and counts
+// that request under the first beneficiary.
 func TestTheNextReplaySeesThisPassesRequests(t *testing.T) {
 	ctx := context.Background()
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
+	f := newDomainCase(t, "b")
 	var node corev1.Node
-	if err := cl.Client.Get(ctx, client.ObjectKey{Name: moves[1].FromNode}, &node); err != nil {
+	if err := f.cl.Client.Get(ctx, client.ObjectKey{Name: f.moves[1].FromNode}, &node); err != nil {
 		t.Fatal(err)
 	}
 	node.Labels["topology.kubernetes.io/zone"] = "source-b"
-	if err := cl.Client.Update(ctx, &node); err != nil {
+	if err := f.cl.Client.Update(ctx, &node); err != nil {
 		t.Fatal(err)
 	}
-	moves[0].Beneficiary, moves[1].Beneficiary = "waiting/g1/engine/0@source-zone", "waiting/g2/engine/0@source-b"
-	addBeneficiaryGang(t, cl.Client, "waiting", "g1")
-	addBeneficiaryGang(t, cl.Client, "waiting", "g2")
+	f.moves[0].Beneficiary, f.moves[1].Beneficiary = "waiting/g1/engine/0@source-zone", "waiting/g2/engine/0@source-b"
+	addBeneficiaryGang(t, f.cl.Client, "waiting", "g1")
+	addBeneficiaryGang(t, f.cl.Client, "waiting", "g2")
+	var afterFirst []int
 	p := replanPolicy{eval: func(s *snapshot.ClusterSnapshot) []policy.Candidate {
-		second := moves[1]
-		if len(s.Workloads[moves[0].Workload].ActiveMigrations) > 0 {
-			if s.BeneficiaryMoves[moves[0].Beneficiary] >= 1 {
+		second := f.moves[1]
+		if len(s.Workloads[f.moves[0].Workload].ActiveMigrations) > 0 {
+			n := s.BeneficiaryMoves[f.moves[0].Beneficiary]
+			afterFirst = append(afterFirst, n)
+			if n >= 1 {
 				return nil
 			}
 			second.Beneficiary = "waiting/g1/engine/0@source-b"
 		}
-		return []policy.Candidate{moves[0], second}
+		return []policy.Candidate{f.moves[0], second}
 	}}
-	d.Policies = []policy.Policy{p}
-	observed, err := d.freshObservation(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
+	f.d.Policies = []policy.Policy{p}
+	observed := f.observe(t)
+	_, ds := f.d.Execute(ctx, observed, p.Evaluate(observed, f.cfg), f.cfg, f.leader)
+	if len(afterFirst) == 0 {
+		t.Fatal("no replay after first write")
 	}
-	d.Execute(ctx, observed, p.Evaluate(observed, cfg), cfg, a)
+	for _, n := range afterFirst {
+		if n != 1 {
+			t.Fatalf("replay counts after first write = %v, want all 1", afterFirst)
+		}
+	}
+	if got := decisionFor(t, ds, "prod/b"); got.DispatchStatus != "withheld" || got.DispatchReason != "PolicyNoLongerEligible" {
+		t.Fatalf("second move = %+v, want withheld PolicyNoLongerEligible", got)
+	}
 	l := NewLedger()
-	if _, err := d.LoadLedger(ctx, l); err != nil {
+	if _, err := f.d.LoadLedger(ctx, l); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.BeneficiaryMoves(testNow); got["waiting/g1/engine/0@source-b"] != 0 || got["waiting/g1/engine/0@source-zone"] != 1 || cl.patches != 1 {
-		t.Fatalf("moves per beneficiary %v, patches=%d; want only the first gang's first domain", got, cl.patches)
+	if got := l.BeneficiaryMoves(testNow); got["waiting/g1/engine/0@source-b"] != 0 || got["waiting/g1/engine/0@source-zone"] != 1 || f.cl.patches != 1 {
+		t.Fatalf("moves per beneficiary %v, patches=%d; want only the first gang's first domain", got, f.cl.patches)
 	}
 }
 
@@ -159,28 +169,34 @@ func TestTheNextReplaySeesThisPassesRequests(t *testing.T) {
 // four hours ago, and an evacuation of prod/a succeeded two hours ago, which
 // ends the holdoff. Pruning the journal does not bring the holdoff back.
 func TestAPrunedSuccessStillEndsAFailuresHoldoff(t *testing.T) {
-	d, cl, _, _, _, _ := domainMovesFixture(t)
+	f := newDomainCase(t)
 	failed := journalMove(t, "prod/a", "source", policy.ReasonDomainFragmentation, false, testNow.Add(-4*time.Hour))
 	succeeded := journalMove(t, "prod/a", "source", policy.ReasonNodeUnhealthy, true, testNow.Add(-2*time.Hour))
-	saveEntryFor(t, cl.Client, failed, "gang@domain")
-	saveJournalEntries(t, cl.Client, succeeded)
 	held := func() bool {
 		l := NewLedger()
-		if _, err := d.LoadLedger(context.Background(), l); err != nil {
+		if _, err := f.d.LoadLedger(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}
 		return l.RecentMoveFailed(failed.Workload, failed.WorkloadUID, testNow)
 	}
+	saveEntryFor(t, f.cl.Client, failed, "gang@domain")
+	if !held() {
+		t.Fatal("failed move did not hold workload off before success")
+	}
+	saveJournalEntries(t, f.cl.Client, succeeded)
 	if held() {
 		t.Fatal("the later success did not end the holdoff")
 	}
-	cm, j, err := loadDispatchJournal(context.Background(), cl.Client, "ome")
+	cm, j, err := loadDispatchJournal(context.Background(), f.cl.Client, "ome")
 	if err != nil {
 		t.Fatal(err)
 	}
 	pruneDispatchHistory(j, dispatchHistoryTTL, testNow)
-	j.settle(testNow)
-	if err := saveDispatchJournal(context.Background(), cl.Client, cm, j); err != nil {
+	j.syncRecords(testNow)
+	if slices.ContainsFunc(j.Entries, func(e dispatchEntry) bool { return e.UUID == succeeded.UUID }) {
+		t.Fatalf("succeeded entry %s was not pruned from %+v", succeeded.UUID, j.Entries)
+	}
+	if err := saveDispatchJournal(context.Background(), f.cl.Client, cm, j); err != nil {
 		t.Fatal(err)
 	}
 	if held() {
@@ -196,52 +212,46 @@ func TestAPrunedSuccessStillEndsAFailuresHoldoff(t *testing.T) {
 // journaled and the journal is pruned. A new leader still counts it as a
 // domain move: it holds no health evacuation of another workload.
 func TestALiveDomainRequestKeepsItsLaneForADay(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b", "c")
-	now := testNow
-	d.Now = func() time.Time { return now }
-	clockedPass(t, d, cfg, a, &now, 0, moves[0])
-	id := onlyJournalEntry(t, cl.Client).UUID
-	clockedPass(t, d, cfg, a, &now, 3*time.Minute)
-	if got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 25*time.Hour, moves[1]), "prod/b"); got.DispatchStatus != "submitted" {
+	f := newDomainCase(t, "b", "c")
+	f.runPlanAt(t, 0, f.moves[0])
+	id := onlyJournalEntry(t, f.cl.Client).UUID
+	f.runPlanAt(t, 3*time.Minute)
+	if got := decisionFor(t, f.runPlanAt(t, 25*time.Hour, f.moves[1]), "prod/b"); got.DispatchStatus != "submitted" {
 		t.Fatalf("domain move of prod/b: %+v, want submitted, which prunes the journal", got)
 	}
-	evacuation := evacuations(d, moves)[2]
-	evacuation.Reason = policy.ReasonNodeUnhealthy
-	got := decisionFor(t, clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, 25*time.Hour+time.Minute, evacuation), "prod/c")
+	f.d.Simulator = feasibleSimulator(nil)
+	evacuation := evacuationOf(f.moves[2], policy.ReasonNodeUnhealthy)
+	f.leader = &Arbiter{Ledger: NewLedger()}
+	got := decisionFor(t, f.runPlanAt(t, 25*time.Hour+time.Minute, evacuation), "prod/c")
 	if got.DispatchStatus != "submitted" {
 		t.Fatalf("health evacuation of prod/c: %+v, want submitted", got)
 	}
-	if _, ok := requestsOn(t, cl.Client, "a")[id]; !ok {
+	if _, ok := requestsOn(t, f.cl.Client, "a")[id]; !ok {
 		t.Fatal("the domain request is no longer on prod/a")
 	}
-	if rec := loadedJournal(t, cl.Client).records.Requests[id]; !rec.Domain {
+	if rec := loadedJournal(t, f.cl.Client).records.Requests[id]; !rec.Domain {
 		t.Fatalf("record %+v, want the request kept as a domain move", rec)
 	}
 }
 
-// TestTheNextReplaySeesTheCountsOfThisPass: a policy allows its gang one
-// move. Two moves are planned for that gang; once the first is requested, the
-// second's replay counts it and no longer plans the second.
+// TestTheNextReplaySeesTheCountsOfThisPass: with two moves planned for one
+// beneficiary, the second move's replay sees the first move's count and drops
+// the second move.
 func TestTheNextReplaySeesTheCountsOfThisPass(t *testing.T) {
-	ctx := context.Background()
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	if moves[0].Beneficiary == "" || moves[1].Beneficiary != moves[0].Beneficiary {
-		t.Fatalf("beneficiaries %q and %q, want one gang", moves[0].Beneficiary, moves[1].Beneficiary)
+	f := newDomainCase(t, "b")
+	if f.moves[0].Beneficiary == "" || f.moves[1].Beneficiary != f.moves[0].Beneficiary {
+		t.Fatalf("beneficiaries %q and %q, want one gang", f.moves[0].Beneficiary, f.moves[1].Beneficiary)
 	}
 	p := replanPolicy{eval: func(s *snapshot.ClusterSnapshot) []policy.Candidate {
-		if s.BeneficiaryMoves[moves[0].Beneficiary] >= 1 {
+		if s.BeneficiaryMoves[f.moves[0].Beneficiary] >= 1 {
 			return nil
 		}
-		return moves
+		return f.moves
 	}}
-	d.Policies = []policy.Policy{p}
-	observed, err := d.freshObservation(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, ds := d.Execute(ctx, observed, moves, cfg, a)
-	if got := decisionFor(t, ds, "prod/b"); got.DispatchReason != "PolicyNoLongerEligible" || cl.patches != 1 {
-		t.Fatalf("second move: %+v patches=%d, want withheld PolicyNoLongerEligible after the first request", got, cl.patches)
+	f.d.Policies = []policy.Policy{p}
+	_, ds := f.d.Execute(context.Background(), f.observe(t), f.moves, f.cfg, f.leader)
+	if got := decisionFor(t, ds, "prod/b"); got.DispatchReason != "PolicyNoLongerEligible" || f.cl.patches != 1 {
+		t.Fatalf("second move: %+v patches=%d, want withheld PolicyNoLongerEligible after the first request", got, f.cl.patches)
 	}
 }
 
@@ -270,20 +280,37 @@ func TestTheHourCountsFromARequestsWrite(t *testing.T) {
 // move was journaled and never written. The pass that abandons it plans the
 // move again and requests it under a new UUID, beside another move.
 func TestAMovePlannedAgainIsRequestedOnThePassThatAbandonsItsRequest(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	now := testNow
-	d.Now = func() time.Time { return now }
-	cl.failJournalAt = 2
-	clockedPass(t, d, cfg, a, &now, 0, moves[0])
-	cl.failJournalAt = 0
-	first := onlyJournalEntry(t, cl.Client)
-	ds := clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, dispatchAbandonTimeout, moves...)
-	if got := decisionFor(t, ds, "prod/b"); got.DispatchStatus != "submitted" {
-		t.Fatalf("other move: %+v, want submitted", got)
+	f := newDomainCase(t, "b")
+	f.cl.failAttemptWrite()
+	f.runPlanAt(t, 0, f.moves[0])
+	f.cl.clearFaults()
+	first := onlyJournalEntry(t, f.cl.Client)
+	if first.Phase != dispatchPrepared || first.LastAttempt != nil || f.cl.patches != 0 {
+		t.Fatalf("fixture: entry %+v patches=%d, want prepared and unwritten", first, f.cl.patches)
 	}
-	got := decisionFor(t, ds, "prod/a")
-	if got.DispatchStatus != "submitted" || got.RequestUUID == first.UUID || len(requestsOn(t, cl.Client, "a")) != 1 {
-		t.Fatalf("move planned again: %+v, requests %v; want it requested under a new UUID", got, requestsOn(t, cl.Client, "a"))
+	f.leader = &Arbiter{Ledger: NewLedger()}
+	ds := f.runPlanAt(t, dispatchAbandonTimeout, f.moves...)
+	gotB := decisionFor(t, ds, "prod/b")
+	if gotB.DispatchStatus != dispatchSubmitted || gotB.RequestUUID == "" {
+		t.Fatalf("other move: %+v, want submitted with UUID", gotB)
+	}
+	gotA := decisionFor(t, ds, "prod/a")
+	if gotA.DispatchStatus != dispatchSubmitted || gotA.RequestUUID == "" || gotA.RequestUUID == first.UUID {
+		t.Fatalf("move planned again: %+v, want submitted under a new UUID (not %s)", gotA, first.UUID)
+	}
+	entries := loadedJournal(t, f.cl.Client).Entries
+	byUUID := map[string]dispatchEntry{}
+	for _, e := range entries {
+		byUUID[e.UUID] = e
+	}
+	if len(entries) != 2 || byUUID[gotA.RequestUUID].Phase != dispatchSubmitted || byUUID[gotB.RequestUUID].Phase != dispatchSubmitted {
+		t.Fatalf("journal = %+v, want submitted %s and %s", entries, gotA.RequestUUID, gotB.RequestUUID)
+	}
+	if reqs := requestsOn(t, f.cl.Client, "a"); !maps.Equal(reqs, map[string]string{gotA.RequestUUID: byUUID[gotA.RequestUUID].Payload}) {
+		t.Fatalf("prod/a requests = %v, want only %s", reqs, gotA.RequestUUID)
+	}
+	if reqs := requestsOn(t, f.cl.Client, "b"); !maps.Equal(reqs, map[string]string{gotB.RequestUUID: byUUID[gotB.RequestUUID].Payload}) {
+		t.Fatalf("prod/b requests = %v, want only %s", reqs, gotB.RequestUUID)
 	}
 }
 
@@ -291,62 +318,73 @@ func TestAMovePlannedAgainIsRequestedOnThePassThatAbandonsItsRequest(t *testing.
 // a domain move an hour ago. The decision pass and both policy replays of the
 // next move's preflight see that move.
 func TestEveryEvaluationOfAPassSeesTheMovesPerBeneficiary(t *testing.T) {
-	d, cl, raw, moves, _, _ := domainMovesFixture(t, "b")
-	now := testNow
-	d.Now = func() time.Time { return now }
+	f := newDomainCase(t, "b")
 	served := journalMove(t, "prod/x", "n1", policy.ReasonDomainFragmentation, true, testNow.Add(-time.Hour))
-	saveEntryFor(t, cl.Client, served, moves[0].Beneficiary)
+	saveEntryFor(t, f.cl.Client, served, f.moves[0].Beneficiary)
 	var seen []int
 	p := replanPolicy{eval: func(s *snapshot.ClusterSnapshot) []policy.Candidate {
-		seen = append(seen, s.BeneficiaryMoves[moves[0].Beneficiary])
-		return moves[1:]
+		seen = append(seen, s.BeneficiaryMoves[f.moves[0].Beneficiary])
+		return f.moves[1:]
 	}}
-	loop, _, _ := newTestLoop(t, raw, p)
+	loop, _, _ := newTestLoop(t, f.observe(t), p)
 	if _, err := loop.Store.Update([]byte(schedulingProfilesYAML + "mode: execute\n")); err != nil {
 		t.Fatal(err)
 	}
-	loop.Dispatcher, loop.Now = d, d.Now
-	d.Policies = []policy.Policy{p}
+	loop.Dispatcher, loop.Now = f.d, f.d.Now
+	f.d.Policies = []policy.Policy{p}
 	loop.RunOnce(context.Background())
-	if want := []int{1, 1, 1}; !slices.Equal(seen, want) || cl.patches != 1 {
-		t.Fatalf("decision, first and final replay saw %v moves, patches=%d; want %v and the move requested", seen, cl.patches, want)
+	if want := []int{1, 1, 1}; !slices.Equal(seen, want) || f.cl.patches != 1 {
+		t.Fatalf("decision, first and final replay saw %v moves, patches=%d; want %v and the move requested", seen, f.cl.patches, want)
 	}
 }
 
-// TestALostSubmissionCheckpointStillChargesTheGang: a policy allows one move
-// per gang, and plans two moves for one gang. The first request is written,
-// but the journal update that records it fails. The second is not written in
-// that pass: the batch stops, and the first's recorded attempt charges the
-// gang.
+// TestALostSubmissionCheckpointStillChargesTheGang: when the first request is
+// written but its post-write journal update fails, the batch stops with
+// SubmissionJournalUncertain and the prepared attempt still charges the gang.
 func TestALostSubmissionCheckpointStillChargesTheGang(t *testing.T) {
-	d, cl, snap, moves, cfg, a := domainMovesFixture(t, "b")
-	gang := moves[0].Beneficiary
-	cl.failJournalAt = 3
-	d.Policies = []policy.Policy{replanPolicy{eval: func(s *snapshot.ClusterSnapshot) []policy.Candidate {
+	f := newDomainCase(t, "b")
+	gang := f.moves[0].Beneficiary
+	f.cl.failSubmissionCheckpoint()
+	f.d.Policies = []policy.Policy{replanPolicy{eval: func(s *snapshot.ClusterSnapshot) []policy.Candidate {
 		if s.BeneficiaryMoves[gang] >= 1 {
 			return nil
 		}
-		return moves
+		return f.moves
 	}}}
-	_, decisions := d.Execute(context.Background(), snap, moves, cfg, a)
-	j := loadedJournal(t, cl.Client)
-	if second := decisionFor(t, decisions, "prod/b"); cl.patches != 1 || second.DispatchStatus == "submitted" || len(beneficiaryRequests(j)[gang]) != 1 {
-		t.Fatalf("%d writes, second move %+v, charges %v; want one write, charged to the gang", cl.patches, second, beneficiaryRequests(j))
+	_, decisions := f.d.Execute(context.Background(), f.observe(t), f.moves, f.cfg, f.leader)
+	first := onlyJournalEntry(t, f.cl.Client)
+	if first.Phase != dispatchPrepared || first.LastAttempt == nil {
+		t.Fatalf("first entry = %+v, want prepared with an attempt", first)
+	}
+	if reqs := requestsOn(t, f.cl.Client, "a"); !maps.Equal(reqs, map[string]string{first.UUID: first.Payload}) {
+		t.Fatalf("requests on prod/a = %v, want stored %s", reqs, first.UUID)
+	}
+	j := loadedJournal(t, f.cl.Client)
+	requireWithheld(t, decisionFor(t, decisions, "prod/b"), "SubmissionJournalUncertain")
+	if f.cl.patches != 1 || len(beneficiaryRequests(j)[gang]) != 1 {
+		t.Fatalf("%d writes, charges %v; want one write, charged to the gang", f.cl.patches, beneficiaryRequests(j))
 	}
 }
 
-// TestAWriteTheJournalDoesNotHoldStopsTheBatch: two domain moves for two
-// gangs. The first request is written, but the journal update that records
-// it fails. The second waits for the next pass, which settles the first.
+// TestAWriteTheJournalDoesNotHoldStopsTheBatch: with two moves for separate
+// gangs, a failed post-write journal update on the first leaves it prepared and
+// withholds the second SubmissionJournalUncertain.
 func TestAWriteTheJournalDoesNotHoldStopsTheBatch(t *testing.T) {
-	d, cl, snap, moves, cfg, a := domainMovesFixture(t, "b")
-	moves[1].Beneficiary = "waiting/other-gang/engine/0@source-zone"
-	addBeneficiaryGang(t, cl.Client, "waiting", "other-gang")
-	d.Policies = []policy.Policy{&stubPolicy{out: moves}}
-	cl.failJournalAt = 3
-	_, decisions := d.Execute(context.Background(), snap, moves, cfg, a)
-	if second := decisionFor(t, decisions, "prod/b"); cl.patches != 1 || second.DispatchReason != "SubmissionJournalUncertain" {
-		t.Fatalf("%d writes, second move %+v; want one write and the second withheld SubmissionJournalUncertain", cl.patches, second)
+	f := newDomainCase(t, "b")
+	f.moves[1].Beneficiary = "waiting/other-gang/engine/0@source-zone"
+	addBeneficiaryGang(t, f.cl.Client, "waiting", "other-gang")
+	f.d.Policies = []policy.Policy{&stubPolicy{out: f.moves}}
+	f.cl.failSubmissionCheckpoint()
+	_, decisions := f.d.Execute(context.Background(), f.observe(t), f.moves, f.cfg, f.leader)
+	first := onlyJournalEntry(t, f.cl.Client)
+	if first.Phase != dispatchPrepared || first.LastAttempt == nil {
+		t.Fatalf("first entry = %+v, want prepared with an attempt", first)
+	}
+	if reqs := requestsOn(t, f.cl.Client, "a"); !maps.Equal(reqs, map[string]string{first.UUID: first.Payload}) {
+		t.Fatalf("requests on prod/a = %v, want stored %s", reqs, first.UUID)
+	}
+	if second := decisionFor(t, decisions, "prod/b"); f.cl.patches != 1 || second.DispatchReason != "SubmissionJournalUncertain" {
+		t.Fatalf("%d writes, second move %+v; want one write and the second withheld SubmissionJournalUncertain", f.cl.patches, second)
 	}
 }
 
@@ -360,49 +398,53 @@ func TestAnUncertainRetryIsChargedAtItsLatestWrite(t *testing.T) {
 	for _, lost := range []bool{false, true} {
 		t.Run(fmt.Sprintf("checkpoint lost=%t", lost), func(t *testing.T) {
 			ctx := context.Background()
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-			cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 1
-			moves[1].Beneficiary = "waiting/other/engine/0@source-zone"
-			addBeneficiaryGang(t, cl.Client, "waiting", "other")
-			now := testNow
-			d.Now = func() time.Time { return now }
-			cl.failBeforeApply = true
-			clockedPass(t, d, cfg, a, &now, 0, moves[0])
-			cl.failBeforeApply = false
-			if lost {
-				cl.failJournalAt = cl.journalWrites + 2
+			f := newDomainCase(t, "b")
+			f.cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 1
+			f.moves[1].Beneficiary = "waiting/other/engine/0@source-zone"
+			addBeneficiaryGang(t, f.cl.Client, "waiting", "other")
+			f.cl.failBeforeApply = true
+			f.runPlanAt(t, 0, f.moves[0])
+			f.cl.failBeforeApply = false
+			prepared := onlyJournalEntry(t, f.cl.Client)
+			if prepared.Phase != dispatchPrepared || prepared.LastAttempt == nil || len(requestsOn(t, f.cl.Client, "a")) != 0 {
+				t.Fatalf("fixture: entry %+v, requests %v, want prepared with an attempt and no request", prepared, requestsOn(t, f.cl.Client, "a"))
 			}
-			clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, 5*time.Minute, moves[0])
-			cl.failJournalAt = 0
-			e := onlyJournalEntry(t, cl.Client)
-			if requestsOn(t, cl.Client, "a")[e.UUID] != e.Payload || !e.LastAttempt.Equal(now) || (e.Phase == dispatchPrepared) != lost {
-				t.Fatalf("fixture: entry %+v, want the retry stored", e)
+			if lost {
+				f.cl.failRetryCheckpoint()
+			}
+			f.leader = &Arbiter{Ledger: NewLedger()}
+			f.runPlanAt(t, 5*time.Minute, f.moves[0])
+			f.cl.clearFaults()
+			e := onlyJournalEntry(t, f.cl.Client)
+			if e.UUID != prepared.UUID || !maps.Equal(requestsOn(t, f.cl.Client, "a"), map[string]string{e.UUID: e.Payload}) || !e.LastAttempt.Equal(f.now) || (e.Phase == dispatchPrepared) != lost {
+				t.Fatalf("fixture: entry %+v, want retry %s stored (lost=%t)", e, prepared.UUID, lost)
 			}
 			var ir v1beta1.InferenceReplica
-			getObject(t, cl.Client, "prod", "a-engine", &ir)
+			getObject(t, f.cl.Client, "prod", "a-engine", &ir)
 			done := metav1.NewTime(testNow.Add(6 * time.Minute))
 			ir.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: e.UUID, SourceInstance: e.Instance, FromNode: e.FromNode, Trigger: v1beta1.MigrationTriggerManual,
 				Phase: v1beta1.MigrationPhaseCompleted, StartedAt: metav1.NewTime(testNow.Add(5*time.Minute + time.Second)), CompletedAt: &done}}
-			updateObject(t, cl.Client, &ir)
-			removeRequest(t, cl.Client, "a", e.UUID)
+			updateObject(t, f.cl.Client, &ir)
+			removeRequest(t, f.cl.Client, "a", e.UUID)
 			var owner v1beta1.InferenceService
-			getObject(t, cl.Client, "prod", "a", &owner)
-			getObject(t, cl.Client, "prod", "a-engine", &ir)
+			getObject(t, f.cl.Client, "prod", "a", &owner)
+			getObject(t, f.cl.Client, "prod", "a-engine", &ir)
 			for _, obj := range []client.Object{&owner, &ir} {
-				if err := cl.Client.Delete(ctx, obj); err != nil {
+				if err := f.cl.Client.Delete(ctx, obj); err != nil {
 					t.Fatal(err)
 				}
 			}
-			a = &Arbiter{Ledger: NewLedger()}
-			clockedPass(t, d, cfg, a, &now, 16*time.Minute)
-			got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 61*time.Minute, moves[1]), "prod/b")
+			f.leader = &Arbiter{Ledger: NewLedger()}
+			f.runPlanAt(t, 16*time.Minute)
+			got := decisionFor(t, f.runPlanAt(t, 61*time.Minute, f.moves[1]), "prod/b")
 			fresh := NewLedger()
-			if _, err := d.LoadLedger(ctx, fresh); err != nil {
+			if _, err := f.d.LoadLedger(ctx, fresh); err != nil {
 				t.Fatal(err)
 			}
-			n := fresh.BeneficiaryMoves(testNow.Add(24*time.Hour + time.Minute))[moves[0].Beneficiary]
-			if reason := got.Reason + got.DispatchReason; got.DispatchStatus == "submitted" || reason != RejectHourlyCap || n != 1 {
-				t.Fatalf("second move %+v, gang count a day after the first write %d; want the hourly cap and the gang still counted", got, n)
+			n := fresh.BeneficiaryMoves(testNow.Add(24*time.Hour + time.Minute))[f.moves[0].Beneficiary]
+			requireRejectedOrWithheld(t, got, RejectHourlyCap)
+			if f.cl.patches != 2 || n != 1 {
+				t.Fatalf("patches=%d, gang count a day after the first write %d; want no new write and the gang still counted", f.cl.patches, n)
 			}
 		})
 	}

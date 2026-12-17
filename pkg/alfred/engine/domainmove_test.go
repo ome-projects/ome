@@ -3,17 +3,32 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
 	"sigs.k8s.io/ome/pkg/alfred/policy/domaindefrag"
 )
+
+func readCycleRecord(t *testing.T, cl client.Reader) cycleRecord {
+	t.Helper()
+	var cm corev1.ConfigMap
+	if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "ome", Name: "alfred-recommendations"}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	var doc cycleRecord
+	if err := json.Unmarshal([]byte(cm.Data[recommendationsKey]), &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
 
 func TestAFailedDomainMoveInTheJournalHoldsItsWorkloadOff(t *testing.T) {
 	twoHours := testNow.Add(-2 * time.Hour)
@@ -34,23 +49,29 @@ func TestAFailedDomainMoveInTheJournalHoldsItsWorkloadOff(t *testing.T) {
 // matched with the policy's own candidate, so the move is listed once.
 func TestARequestedDomainMoveIsReportedUnderItsPolicy(t *testing.T) {
 	loop, reporter, cl := domainMoveLoop(t, config.ModeExecute, &executableDomainMoves{})
+	now := testNow
+	loop.Now = func() time.Time { return now }
+	var firstUUID string
 	for pass := 1; pass <= 2; pass++ {
+		if pass == 2 {
+			now = testNow.Add(time.Second)
+		}
 		loop.RunOnce(context.Background())
-		var cm corev1.ConfigMap
-		if err := reporter.Client.Get(context.Background(), types.NamespacedName{Namespace: "ome", Name: "alfred-recommendations"}, &cm); err != nil {
-			t.Fatal(err)
-		}
-		var doc struct {
-			Recommendations []recommendationView `json:"recommendations"`
-		}
-		if err := json.Unmarshal([]byte(cm.Data[recommendationsKey]), &doc); err != nil {
-			t.Fatal(err)
+		doc := readCycleRecord(t, reporter.Client)
+		if !doc.Timestamp.Equal(now) {
+			t.Fatalf("pass %d: timestamp = %v, want %v", pass, doc.Timestamp, now)
 		}
 		if len(doc.Recommendations) != 1 {
 			t.Fatalf("pass %d: recommendations = %+v, want the one move", pass, doc.Recommendations)
 		}
-		if got := doc.Recommendations[0]; got.Policy != domaindefrag.PolicyName || got.DispatchStatus != "submitted" || got.RequestUUID == "" {
+		got := doc.Recommendations[0]
+		if got.Policy != domaindefrag.PolicyName || got.DispatchStatus != dispatchSubmitted || got.RequestUUID == "" {
 			t.Fatalf("pass %d: recommendation = %+v, want the submitted request of %s", pass, got, domaindefrag.PolicyName)
+		}
+		if pass == 1 {
+			firstUUID = got.RequestUUID
+		} else if got.RequestUUID != firstUUID {
+			t.Fatalf("pass 2: request UUID = %q, want %q", got.RequestUUID, firstUUID)
 		}
 	}
 	if cl.patches != 1 {
@@ -69,17 +90,33 @@ func plannedMove(workload, from string, instance int32) policy.Candidate {
 func TestAPlannedDomainMoveHasOneEventForEachStayInThePlan(t *testing.T) {
 	r, _, recorder, cl := newTestReporter(t, recommendationsCM(nil))
 	cfg := config.Default()
+	now := testNow
+	type advisoryRow struct {
+		workload       string
+		instance       int32
+		fromNode       string
+		advisoryReason string
+	}
 	// report runs one pass over the plan and counts its DomainMovePlanned
 	// Events. Every move of the plan must be listed, with or without an Event.
 	report := func(plan ...policy.Candidate) int {
 		t.Helper()
-		r.ReportCycle(context.Background(), plan, nil, cfg, testNow)
-		var cm corev1.ConfigMap
-		if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "ome", Name: "alfred-recommendations"}, &cm); err != nil {
-			t.Fatal(err)
+		now = now.Add(time.Second)
+		r.ReportCycle(context.Background(), plan, nil, cfg, now)
+		doc := readCycleRecord(t, cl)
+		if !doc.Timestamp.Equal(now) {
+			t.Fatalf("timestamp = %v, want %v", doc.Timestamp, now)
 		}
-		if listed := strings.Count(cm.Data[recommendationsKey], `"advisoryReason":"`+policy.AdvisoryDomainMovePlanned+`"`); listed != len(plan) {
-			t.Fatalf("%d of the plan's %d moves are listed: %s", listed, len(plan), cm.Data[recommendationsKey])
+		want := make([]advisoryRow, len(plan))
+		for i, c := range plan {
+			want[i] = advisoryRow{c.Workload.String(), c.Instance, c.FromNode, c.AdvisoryReason}
+		}
+		got := make([]advisoryRow, len(doc.Recommendations))
+		for i, rec := range doc.Recommendations {
+			got[i] = advisoryRow{rec.Workload, rec.Instance, rec.FromNode, rec.AdvisoryReason}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("listed rows = %+v, want %+v", got, want)
 		}
 		events := 0
 		for _, e := range drainEvents(recorder) {

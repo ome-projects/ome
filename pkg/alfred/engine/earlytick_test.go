@@ -289,15 +289,16 @@ func TestEarlyTickGangWaitingSignalsOnceWhenAGangStartsToWait(t *testing.T) {
 		{"a gang stops waiting", waiting("prod/a/engine/0", "prod/b/engine/1"), waiting("prod/b/engine/1"), false},
 		{"no gang waits", waiting(), waiting(), false},
 	}
-	ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [GangWaiting]")
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [GangWaiting]")
 			ticker.ObserveSnapshot(tt.previous, tt.current)
 			if got := ticked(ticker); got != tt.want {
 				t.Fatalf("early tick=%t, want=%t", got, tt.want)
 			}
 		})
 	}
+	ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [GangWaiting]")
 	ticker.ObserveSnapshot(waiting(), waiting("prod/a/engine/0", "prod/b/engine/1"))
 	ticker.ObserveSnapshot(waiting(), waiting("prod/c/engine/0"))
 	if len(ticker.C) != 1 {
@@ -322,53 +323,59 @@ func (c readerCache) Get(ctx context.Context, key client.ObjectKey, obj client.O
 	return c.reader.Get(ctx, key, obj, opts...)
 }
 
+func migrationReplica(name, id string, phase v1beta1.MigrationPhase) *v1beta1.InferenceReplica {
+	ir := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: name}}
+	if phase != "" {
+		ir.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: id, Phase: phase}}
+	}
+	return ir
+}
+
+func replicaEnd(name, id string) (*v1beta1.InferenceReplica, *v1beta1.InferenceReplica) {
+	return migrationReplica(name, "", ""), migrationReplica(name, id, v1beta1.MigrationPhaseCompleted)
+}
+
 func TestEarlyTickMigrationEndedSignalsOnceForAlfredsRequests(t *testing.T) {
 	requested := journalMove(t, "prod/a", "node1", "DomainFragmentation", false, testNow)
 	requested.Phase, requested.CompletedAt, requested.Reason = dispatchAcknowledged, nil, "UUIDStatusObserved"
 	cl := fake.NewClientBuilder().WithScheme(dispatchTestScheme(t)).
 		WithObjects(dispatchStateConfigMap(t, "ome", &dispatchJournal{Version: "v1", Entries: []dispatchEntry{requested}})).Build()
-	replica := func(rows map[string]v1beta1.MigrationPhase) *v1beta1.InferenceReplica {
-		ir := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a-engine"}}
-		for id, phase := range rows {
-			ir.Status.Migrations = append(ir.Status.Migrations, v1beta1.MigrationStatus{RequestUUID: id, Phase: phase})
-		}
-		return ir
-	}
 	alfred, other := requested.UUID, "f4f9e8c2-8e44-4a41-9e8a-6a2a0f3c2d10"
 	tests := []struct {
-		name      string
-		old, next map[string]v1beta1.MigrationPhase
-		want      bool
+		name     string
+		id       string
+		from, to v1beta1.MigrationPhase
+		want     bool
 	}{
-		{"Alfred's migration completes", map[string]v1beta1.MigrationPhase{alfred: v1beta1.MigrationPhaseDraining}, map[string]v1beta1.MigrationPhase{alfred: v1beta1.MigrationPhaseCompleted}, true},
-		{"Alfred's migration fails", map[string]v1beta1.MigrationPhase{alfred: v1beta1.MigrationPhaseSurgePending}, map[string]v1beta1.MigrationPhase{alfred: v1beta1.MigrationPhaseFailed}, true},
-		{"Alfred's request is refused at once", nil, map[string]v1beta1.MigrationPhase{alfred: v1beta1.MigrationPhaseFailed}, true},
-		{"Alfred's migration progresses", map[string]v1beta1.MigrationPhase{alfred: v1beta1.MigrationPhaseAccepted}, map[string]v1beta1.MigrationPhase{alfred: v1beta1.MigrationPhaseSurgePending}, false},
-		{"Alfred's migration had ended", map[string]v1beta1.MigrationPhase{alfred: v1beta1.MigrationPhaseCompleted}, map[string]v1beta1.MigrationPhase{alfred: v1beta1.MigrationPhaseCompleted}, false},
-		{"another requester's migration completes", map[string]v1beta1.MigrationPhase{other: v1beta1.MigrationPhaseDraining}, map[string]v1beta1.MigrationPhase{other: v1beta1.MigrationPhaseCompleted}, false},
+		{"Alfred's migration completes", alfred, v1beta1.MigrationPhaseDraining, v1beta1.MigrationPhaseCompleted, true},
+		{"Alfred's migration fails", alfred, v1beta1.MigrationPhaseSurgePending, v1beta1.MigrationPhaseFailed, true},
+		{"Alfred's request is refused at once", alfred, "", v1beta1.MigrationPhaseFailed, true},
+		{"Alfred's migration progresses", alfred, v1beta1.MigrationPhaseAccepted, v1beta1.MigrationPhaseSurgePending, false},
+		{"Alfred's migration had ended", alfred, v1beta1.MigrationPhaseCompleted, v1beta1.MigrationPhaseCompleted, false},
+		{"another requester's migration completes", other, v1beta1.MigrationPhaseDraining, v1beta1.MigrationPhaseCompleted, false},
 	}
-	ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [MigrationEnded]")
-	ticker.Cache = readerCache{reader: cl}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ticker.observeReplica(replica(tt.old), replica(tt.next))
+			ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [MigrationEnded]")
+			ticker.Cache = readerCache{reader: cl}
+			ticker.observeReplica(migrationReplica("a-engine", tt.id, tt.from), migrationReplica("a-engine", tt.id, tt.to))
 			if got := ticked(ticker); got != tt.want {
 				t.Fatalf("early tick=%t, want=%t", got, tt.want)
 			}
 		})
 	}
-	ended := []map[string]v1beta1.MigrationPhase{{alfred: v1beta1.MigrationPhaseDraining}, {alfred: v1beta1.MigrationPhaseCompleted}}
+	draining, done := migrationReplica("a-engine", alfred, v1beta1.MigrationPhaseDraining), migrationReplica("a-engine", alfred, v1beta1.MigrationPhaseCompleted)
 	for _, yaml := range []string{"schemaVersion: 1", "schemaVersion: 1\nearlyTickOn: [NodeConditionChange, GangWaiting]"} {
 		ticker := earlyTicker(t, yaml)
 		ticker.Cache = readerCache{reader: cl}
-		ticker.observeReplica(replica(ended[0]), replica(ended[1]))
+		ticker.observeReplica(draining, done)
 		if ticked(ticker) {
 			t.Fatalf("%q: a trigger earlyTickOn does not list signalled", yaml)
 		}
 	}
-	ticker = earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [MigrationEnded]")
+	ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [MigrationEnded]")
 	ticker.Cache = readerCache{reader: fake.NewClientBuilder().WithScheme(dispatchTestScheme(t)).Build()}
-	ticker.observeReplica(replica(ended[0]), replica(ended[1]))
+	ticker.observeReplica(draining, done)
 	if ticked(ticker) {
 		t.Fatal("without a dispatch journal no migration is Alfred's")
 	}
@@ -380,13 +387,10 @@ func TestEarlyTickMigrationEndedSignalsOnceForAlfredsRequests(t *testing.T) {
 func TestEarlyTickSignalsAMigrationEndedBeforeTheJournalListedIt(t *testing.T) {
 	e := journalMove(t, "prod/a", "source", "DomainFragmentation", true, testNow)
 	listed := dispatchStateConfigMap(t, "ome", &dispatchJournal{Version: "v1", Entries: []dispatchEntry{e}})
-	running := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a-engine"}}
-	ended := running.DeepCopy()
-	ended.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: e.UUID, Phase: v1beta1.MigrationPhaseCompleted}}
 	ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [MigrationEnded]")
 	ticker.Cache = readerCache{reader: fake.NewClientBuilder().WithScheme(dispatchTestScheme(t)).
 		WithObjects(dispatchStateConfigMap(t, "ome", &dispatchJournal{Version: "v1", Entries: []dispatchEntry{}})).Build()}
-	ticker.observeReplica(running, ended)
+	ticker.observeReplica(replicaEnd("a-engine", e.UUID))
 	if ticked(ticker) {
 		t.Fatal("signalled before the journal listed the request")
 	}
@@ -408,15 +412,9 @@ func TestEarlyTickReadsTheJournalAgainForAnEndItDoesNotList(t *testing.T) {
 	second := journalMove(t, "prod/b", "source", "DomainFragmentation", true, testNow)
 	cl := fake.NewClientBuilder().WithScheme(dispatchTestScheme(t)).
 		WithObjects(dispatchStateConfigMap(t, "ome", &dispatchJournal{Version: "v1", Entries: []dispatchEntry{first}})).Build()
-	ends := func(name, id string) (running, done *v1beta1.InferenceReplica) {
-		running = &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: name}}
-		done = running.DeepCopy()
-		done.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: id, Phase: v1beta1.MigrationPhaseCompleted}}
-		return running, done
-	}
 	ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [MigrationEnded]")
 	ticker.Cache = readerCache{reader: cl}
-	ticker.observeReplica(ends("a-engine", first.UUID))
+	ticker.observeReplica(replicaEnd("a-engine", first.UUID))
 	if !ticked(ticker) {
 		t.Fatal("no signal for the request the journal listed first")
 	}
@@ -429,53 +427,67 @@ func TestEarlyTickReadsTheJournalAgainForAnEndItDoesNotList(t *testing.T) {
 	if err := cl.Update(context.Background(), cm); err != nil {
 		t.Fatal(err)
 	}
-	ticker.observeReplica(ends("b-engine", second.UUID))
+	ticker.observeReplica(replicaEnd("b-engine", second.UUID))
 	if !ticked(ticker) {
 		t.Fatal("no signal for a request the cached journal lists")
 	}
 }
 
 // TestEarlyTickKeepsFewEndsOfOtherRequests: an end of a request the journal
-// lists signals at once and is not kept, even after many other requesters'
-// migrations ended. Ends the journal does not list are kept for at most
-// endedPendingTTL, endedPendingMax of them, the oldest dropped first: with as
-// many others kept, Alfred's next end, which the journal lists only later, is
-// still signalled.
+// lists signals at once and is not kept. Unlisted ends are kept up to
+// endedPendingMax so Alfred's end signals once the journal lists it, and
+// expire past endedPendingTTL.
 func TestEarlyTickKeepsFewEndsOfOtherRequests(t *testing.T) {
 	e := journalMove(t, "prod/a", "source", "DomainFragmentation", true, testNow)
 	listed := dispatchStateConfigMap(t, "ome", &dispatchJournal{Version: "v1", Entries: []dispatchEntry{e}})
 	unlisted := dispatchStateConfigMap(t, "ome", &dispatchJournal{Version: "v1", Entries: []dispatchEntry{}})
-	ends := func(id string) (*v1beta1.InferenceReplica, *v1beta1.InferenceReplica) {
-		running := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a-engine"}}
-		ended := running.DeepCopy()
-		ended.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: id, Phase: v1beta1.MigrationPhaseCompleted}}
-		return running, ended
-	}
-	ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [MigrationEnded]")
-	ticker.Cache = readerCache{reader: fake.NewClientBuilder().WithScheme(dispatchTestScheme(t)).WithObjects(unlisted.DeepCopy()).Build()}
-	for i := range endedPendingMax + 10 {
-		ticker.observeReplica(ends(fmt.Sprintf("other-%d", i)))
-	}
-	if ticked(ticker) || len(ticker.ended) != endedPendingMax {
-		t.Fatalf("others' ends: %d kept, want %d and no signal", len(ticker.ended), endedPendingMax)
-	}
-	ticker.observeReplica(ends(e.UUID))
-	ticker.observeJournal(listed)
-	if !ticked(ticker) {
-		t.Fatal("Alfred's end, kept beside as many others, was not signalled once the journal listed it")
-	}
-	kept := len(ticker.ended)
-	ticker.observeReplica(ends(e.UUID))
-	if !ticked(ticker) || len(ticker.ended) != kept {
-		t.Fatalf("an end the journal lists: %d kept, want %d and a signal", len(ticker.ended), kept)
-	}
-	for id := range ticker.ended {
-		ticker.ended[id] = time.Now().Add(-endedPendingTTL - time.Second)
-	}
-	ticker.observeJournal(unlisted)
-	if len(ticker.ended) != 0 {
-		t.Fatalf("%d ends kept past endedPendingTTL", len(ticker.ended))
-	}
+
+	t.Run("retained up to capacity", func(t *testing.T) {
+		ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [MigrationEnded]")
+		ticker.Cache = readerCache{reader: fake.NewClientBuilder().WithScheme(dispatchTestScheme(t)).WithObjects(unlisted.DeepCopy()).Build()}
+		for i := range endedPendingMax - 1 {
+			ticker.observeReplica(replicaEnd("a-engine", fmt.Sprintf("other-%d", i)))
+		}
+		ticker.observeReplica(replicaEnd("a-engine", e.UUID))
+		if ticked(ticker) {
+			t.Fatal("signalled before the journal listed the request")
+		}
+		if _, ok := ticker.ended[e.UUID]; !ok || len(ticker.ended) != endedPendingMax {
+			t.Fatalf("ended = %d (has %s = %t), want %d including %s", len(ticker.ended), e.UUID, ok, endedPendingMax, e.UUID)
+		}
+		ticker.observeJournal(listed)
+		if !ticked(ticker) {
+			t.Fatal("Alfred's retained end did not signal once the journal listed it")
+		}
+		if _, ok := ticker.ended[e.UUID]; ok || len(ticker.ended) != endedPendingMax-1 {
+			t.Fatalf("after journal update: ended = %d (has %s = %t), want %d without %s", len(ticker.ended), e.UUID, ok, endedPendingMax-1, e.UUID)
+		}
+		ticker.observeReplica(replicaEnd("a-engine", e.UUID))
+		if !ticked(ticker) {
+			t.Fatal("listed request end did not signal at once")
+		}
+		if _, ok := ticker.ended[e.UUID]; ok || len(ticker.ended) != endedPendingMax-1 {
+			t.Fatalf("listed request end was kept: ended = %d (has %s = %t)", len(ticker.ended), e.UUID, ok)
+		}
+	})
+
+	t.Run("expires past endedPendingTTL", func(t *testing.T) {
+		ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [MigrationEnded]")
+		ticker.Cache = readerCache{reader: fake.NewClientBuilder().WithScheme(dispatchTestScheme(t)).WithObjects(unlisted.DeepCopy()).Build()}
+		for i := range 3 {
+			ticker.observeReplica(replicaEnd("a-engine", fmt.Sprintf("other-%d", i)))
+		}
+		for id := range ticker.ended {
+			ticker.ended[id] = time.Now().Add(-endedPendingTTL - time.Second)
+		}
+		ticker.observeJournal(unlisted)
+		if ticked(ticker) {
+			t.Fatal("expired ends signalled")
+		}
+		if len(ticker.ended) != 0 {
+			t.Fatalf("%d ends kept past endedPendingTTL", len(ticker.ended))
+		}
+	})
 }
 
 // TestEarlyTickSignalsOnceForAnEndItDropped: Alfred's migration ends before
@@ -487,18 +499,12 @@ func TestEarlyTickSignalsOnceForAnEndItDropped(t *testing.T) {
 	unlisted := dispatchStateConfigMap(t, "ome", &dispatchJournal{Version: "v1", Entries: []dispatchEntry{}})
 	ticker := earlyTicker(t, "schemaVersion: 1\nearlyTickOn: [MigrationEnded]")
 	ticker.Cache = readerCache{reader: fake.NewClientBuilder().WithScheme(dispatchTestScheme(t)).WithObjects(unlisted).Build()}
-	end := func(id string) {
-		running := &v1beta1.InferenceReplica{}
-		ended := running.DeepCopy()
-		ended.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: id, Phase: v1beta1.MigrationPhaseCompleted}}
-		ticker.observeReplica(running, ended)
-	}
-	end(e.UUID)
+	ticker.observeReplica(replicaEnd("a-engine", e.UUID))
 	for i := range endedPendingMax {
-		end(fmt.Sprintf("other-%d", i))
+		ticker.observeReplica(replicaEnd("a-engine", fmt.Sprintf("other-%d", i)))
 	}
-	if _, kept := ticker.ended[e.UUID]; kept || ticked(ticker) {
-		t.Fatalf("Alfred's end kept: %t; want it dropped for the newer ends, and no signal yet", kept)
+	if _, kept := ticker.ended[e.UUID]; kept || len(ticker.ended) != endedPendingMax || ticked(ticker) {
+		t.Fatalf("Alfred's end kept=%t, ended=%d; want dropped at capacity %d and no signal yet", kept, len(ticker.ended), endedPendingMax)
 	}
 	listed := dispatchStateConfigMap(t, "ome", &dispatchJournal{Version: "v1", Entries: []dispatchEntry{e}})
 	ticker.observeJournal(listed)

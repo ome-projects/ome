@@ -39,7 +39,7 @@ func beneficiaryJournal(now time.Time, requests ...beneficiaryRequest) *dispatch
 			j.Entries = append(j.Entries, e)
 		}
 	}
-	j.settle(now)
+	j.syncRecords(now)
 	return j
 }
 
@@ -52,7 +52,7 @@ func saveEntryFor(t *testing.T, cl client.Client, e dispatchEntry, beneficiary s
 	}
 	j.Entries = append(j.Entries, e)
 	j.records.Requests[e.UUID] = requestRecord{Domain: payloadIsDomain(e), Beneficiary: beneficiary}
-	j.settle(testNow)
+	j.syncRecords(testNow)
 	if err := saveDispatchJournal(context.Background(), cl, cm, j); err != nil {
 		t.Fatal(err)
 	}
@@ -155,17 +155,20 @@ func TestPruningKeepsTheMovesPerBeneficiary(t *testing.T) {
 		requests = append(requests, beneficiaryRequest{fmt.Sprintf("prod/g%d/engine/0@d", i%3), dispatchCompleted, 7*time.Hour - time.Duration(i)*4*time.Minute})
 	}
 	j := beneficiaryJournal(testNow, requests...)
-	before := beneficiaryRequests(j)
 	pruneDispatchHistory(j, dispatchHistoryTTL, testNow)
-	j.settle(testNow)
-	if len(j.Entries) > 15 {
-		t.Fatalf("kept %d entries, want only the last hour's", len(j.Entries))
+	j.syncRecords(testNow)
+	if len(j.Entries) != 0 {
+		t.Fatalf("kept %d entries, want 0", len(j.Entries))
 	}
-	l, want := NewLedger(), NewLedger()
+	l := NewLedger()
 	l.load(j, testNow)
-	want.beneficiaryRequests = before
-	if got := l.BeneficiaryMoves(testNow); !maps.Equal(got, want.BeneficiaryMoves(testNow)) || got["prod/g0/engine/0@d"] != 22 {
-		t.Fatalf("after pruning: %v, want %v", got, want.BeneficiaryMoves(testNow))
+	want := map[string]int{
+		"prod/g0/engine/0@d": 22,
+		"prod/g1/engine/0@d": 22,
+		"prod/g2/engine/0@d": 22,
+	}
+	if got := l.BeneficiaryMoves(testNow); !maps.Equal(got, want) {
+		t.Fatalf("after pruning: %v, want %v", got, want)
 	}
 }
 
@@ -175,11 +178,12 @@ func TestPruningKeepsTheMovesPerBeneficiary(t *testing.T) {
 func TestExecuteCountsARequestFirstSeenWrittenInItsPass(t *testing.T) {
 	r := newAbandonRig(t)
 	r.move.Beneficiary = "prod/gang/engine/0@source-zone"
-	r.cl.failJournalAt = 3
+	r.cl.failSubmissionCheckpoint()
 	r.pass(r.move)
-	r.cl.failJournalAt = 0
-	if e := r.only(); e.Phase != dispatchPrepared || len(r.requests()) != 1 {
-		t.Fatalf("entry = %+v, requests %v: want a prepared entry whose request was written", e, r.requests())
+	r.cl.clearFaults()
+	first := r.only()
+	if first.Phase != dispatchPrepared || first.LastAttempt == nil || len(r.requests()) != 1 {
+		t.Fatalf("entry = %+v, requests %v: want a prepared attempted entry whose request was written", first, r.requests())
 	}
 	ledger := NewLedger()
 	want := map[string]int{r.move.Beneficiary: 1}
@@ -189,6 +193,9 @@ func TestExecuteCountsARequestFirstSeenWrittenInItsPass(t *testing.T) {
 	r.arbiter = &Arbiter{Ledger: ledger}
 	r.now = testNow.Add(time.Minute)
 	r.pass()
+	if after := r.only(); after.UUID != first.UUID || after.Phase != dispatchSubmitted {
+		t.Fatalf("after the pass: entry = %+v, want submitted %s", after, first.UUID)
+	}
 	if got := ledger.BeneficiaryMoves(r.now); !maps.Equal(got, want) {
 		t.Fatalf("after the pass: moves %v, want %v", got, want)
 	}

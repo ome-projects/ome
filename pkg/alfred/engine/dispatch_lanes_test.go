@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,14 +20,9 @@ import (
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
-	"sigs.k8s.io/ome/pkg/alfred/scheduling/input"
+	"sigs.k8s.io/ome/pkg/alfred/scheduling"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-
-	"errors"
-	"strings"
-
-	"sigs.k8s.io/ome/pkg/alfred/scheduling"
 )
 
 // unresolvedMove is a submitted request, created a minute ago, of workload's
@@ -70,49 +67,91 @@ func setBackoff(t *testing.T, cl client.Client, until time.Time) {
 	}
 }
 
-// TestDispatcherSubmitsAnEvacuationWhileTheDomainBudgetIsSpent: domain moves
-// fill their in-flight cap, open their breaker, or one of them just failed. A
-// health evacuation is submitted all the same, while a domain move is held
-// back.
-func TestDispatcherSubmitsAnEvacuationWhileTheDomainBudgetIsSpent(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		spend func(*testing.T, client.Client, *Arbiter)
-		want  string
-	}{
-		{"in-flight cap", func(t *testing.T, cl client.Client, _ *Arbiter) {
-			for i := 1; i <= 3; i++ {
-				saveJournalEntries(t, cl, unresolvedMove(t, fmt.Sprintf("prod/x%d", i), fmt.Sprintf("n%d", i), policy.ReasonDomainFragmentation))
-			}
-		}, "InFlightCap"},
-		{"a prepared domain move whose write may land", func(t *testing.T, cl client.Client, _ *Arbiter) {
-			prepared := unresolvedMove(t, "prod/x1", "n1", policy.ReasonDomainFragmentation)
-			prepared.Phase, prepared.LastAttempt = dispatchPrepared, &prepared.CreatedAt
-			saveJournalEntries(t, cl, prepared)
-		}, "PolicyNoLongerEligible"},
-		{"breaker open", func(_ *testing.T, _ client.Client, a *Arbiter) { tripBreaker(&a.Ledger.domainBreaker) }, RejectCircuitBreakerOpen},
-		{"failure backoff", func(t *testing.T, cl client.Client, _ *Arbiter) {
-			saveJournalEntries(t, cl, journalMove(t, "prod/x1", "n1", policy.ReasonDomainFragmentation, false, testNow.Add(-time.Minute)))
-		}, "FailureBackoff"},
-	} {
+type laneDispatchOutcome struct {
+	rejected bool
+	reason   string
+}
+
+type laneIsolationCase struct {
+	name       string
+	spend      func(*testing.T, client.Client, *Arbiter)
+	wantEvac   laneDispatchOutcome
+	wantDomain laneDispatchOutcome
+}
+
+func assertLaneOutcome(t *testing.T, got Decision, patches int, want laneDispatchOutcome) {
+	t.Helper()
+	if want.reason == "" {
+		if got.DispatchStatus != dispatchSubmitted || patches != 1 {
+			t.Fatalf("decision = %s patches=%d, want submitted", brief(got), patches)
+		}
+		return
+	}
+	if want.rejected {
+		requireRejected(t, got, want.reason)
+	} else {
+		requireWithheld(t, got, want.reason)
+	}
+	if patches != 0 {
+		t.Fatalf("patches = %d, want 0", patches)
+	}
+}
+
+func runLaneIsolationCases(t *testing.T, cases []laneIsolationCase) {
+	t.Helper()
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			d, cl, snap, c, cfg, a := healthFixture(t)
 			d.Options.APIVersion = "v2"
 			tc.spend(t, cl.Client, a)
 			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
-			if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || cl.patches != 1 {
-				t.Fatalf("health evacuation: %+v patches=%d, want submitted", got, cl.patches)
-			}
+			assertLaneOutcome(t, decisionFor(t, decisions, "prod/a"), cl.patches, tc.wantEvac)
 
 			d, cl, snap, c, cfg, a = pinnedFixture(t, false)
 			tc.spend(t, cl.Client, a)
 			_, decisions = d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
-			got := decisionFor(t, decisions, "prod/a")
-			if reason := got.Reason + got.DispatchReason; reason != tc.want || got.DispatchStatus == "submitted" || cl.patches != 0 {
-				t.Fatalf("domain move: %+v patches=%d, want held back by %s", got, cl.patches, tc.want)
-			}
+			assertLaneOutcome(t, decisionFor(t, decisions, "prod/a"), cl.patches, tc.wantDomain)
 		})
 	}
+}
+
+// TestDispatcherSubmitsAnEvacuationWhileTheDomainBudgetIsSpent: domain moves
+// fill their in-flight cap, open their breaker, or one of them just failed. A
+// health evacuation is submitted all the same, while a domain move is held
+// back.
+func TestDispatcherSubmitsAnEvacuationWhileTheDomainBudgetIsSpent(t *testing.T) {
+	runLaneIsolationCases(t, []laneIsolationCase{
+		{
+			name: "in-flight cap",
+			spend: func(t *testing.T, cl client.Client, _ *Arbiter) {
+				for i := 1; i <= 3; i++ {
+					saveJournalEntries(t, cl, unresolvedMove(t, fmt.Sprintf("prod/x%d", i), fmt.Sprintf("n%d", i), policy.ReasonDomainFragmentation))
+				}
+			},
+			wantDomain: laneDispatchOutcome{reason: RejectInFlightCap},
+		},
+		{
+			name: "a prepared domain move whose write may land",
+			spend: func(t *testing.T, cl client.Client, _ *Arbiter) {
+				prepared := unresolvedMove(t, "prod/x1", "n1", policy.ReasonDomainFragmentation)
+				prepared.Phase, prepared.LastAttempt = dispatchPrepared, &prepared.CreatedAt
+				saveJournalEntries(t, cl, prepared)
+			},
+			wantDomain: laneDispatchOutcome{reason: "PolicyNoLongerEligible"},
+		},
+		{
+			name:       "breaker open",
+			spend:      func(_ *testing.T, _ client.Client, a *Arbiter) { tripBreaker(&a.Ledger.domainBreaker) },
+			wantDomain: laneDispatchOutcome{rejected: true, reason: RejectCircuitBreakerOpen},
+		},
+		{
+			name: "failure backoff",
+			spend: func(t *testing.T, cl client.Client, _ *Arbiter) {
+				saveJournalEntries(t, cl, journalMove(t, "prod/x1", "n1", policy.ReasonDomainFragmentation, false, testNow.Add(-time.Minute)))
+			},
+			wantDomain: laneDispatchOutcome{reason: "FailureBackoff"},
+		},
+	})
 }
 
 // TestDispatcherSubmitsADomainMoveWhileTheOtherBudgetIsSpent is the reverse:
@@ -120,43 +159,38 @@ func TestDispatcherSubmitsAnEvacuationWhileTheDomainBudgetIsSpent(t *testing.T) 
 // their breaker is open, or they back off after a failure. A domain move is
 // submitted all the same, while a health evacuation is held back.
 func TestDispatcherSubmitsADomainMoveWhileTheOtherBudgetIsSpent(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		spend func(*testing.T, client.Client, *Arbiter)
-		want  string
-	}{
-		{"an unresolved evacuation", func(t *testing.T, cl client.Client, _ *Arbiter) {
-			saveJournalEntries(t, cl, unresolvedMove(t, "prod/x1", "n1", policy.ReasonNodeMaintenance))
-		}, "UnresolvedRequest"},
-		{"hourly cap", func(t *testing.T, cl client.Client, _ *Arbiter) {
-			for i := 1; i <= 10; i++ {
-				saveJournalEntries(t, cl, journalMove(t, fmt.Sprintf("prod/y%d", i), fmt.Sprintf("n%d", i), policy.ReasonNodeMaintenance, true, testNow.Add(-10*time.Minute)))
-			}
-		}, "HourlyCap"},
-		{"breaker open", func(_ *testing.T, _ client.Client, a *Arbiter) {
-			for range breakerMinTrips {
-				a.Ledger.RecordOutcome(false, testNow.Add(-time.Minute))
-			}
-		}, RejectCircuitBreakerOpen},
-		{"failure backoff", func(t *testing.T, cl client.Client, _ *Arbiter) { setBackoff(t, cl, testNow.Add(3*time.Minute)) }, "FailureBackoff"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d, cl, snap, c, cfg, a := pinnedFixture(t, false)
-			tc.spend(t, cl.Client, a)
-			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
-			if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || cl.patches != 1 {
-				t.Fatalf("domain move: %+v patches=%d, want submitted", got, cl.patches)
-			}
-
-			d, cl, snap, c, cfg, a = healthFixture(t)
-			tc.spend(t, cl.Client, a)
-			_, decisions = d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
-			got := decisionFor(t, decisions, "prod/a")
-			if reason := got.Reason + got.DispatchReason; reason != tc.want || got.DispatchStatus == "submitted" || cl.patches != 0 {
-				t.Fatalf("health evacuation: %+v patches=%d, want held back by %s", got, cl.patches, tc.want)
-			}
-		})
-	}
+	runLaneIsolationCases(t, []laneIsolationCase{
+		{
+			name: "an unresolved evacuation",
+			spend: func(t *testing.T, cl client.Client, _ *Arbiter) {
+				saveJournalEntries(t, cl, unresolvedMove(t, "prod/x1", "n1", policy.ReasonNodeMaintenance))
+			},
+			wantEvac: laneDispatchOutcome{reason: "UnresolvedRequest"},
+		},
+		{
+			name: "hourly cap",
+			spend: func(t *testing.T, cl client.Client, _ *Arbiter) {
+				for i := 1; i <= 10; i++ {
+					saveJournalEntries(t, cl, journalMove(t, fmt.Sprintf("prod/y%d", i), fmt.Sprintf("n%d", i), policy.ReasonNodeMaintenance, true, testNow.Add(-10*time.Minute)))
+				}
+			},
+			wantEvac: laneDispatchOutcome{reason: RejectHourlyCap},
+		},
+		{
+			name: "breaker open",
+			spend: func(_ *testing.T, _ client.Client, a *Arbiter) {
+				for range breakerMinTrips {
+					a.Ledger.RecordOutcome(false, testNow.Add(-time.Minute))
+				}
+			},
+			wantEvac: laneDispatchOutcome{rejected: true, reason: RejectCircuitBreakerOpen},
+		},
+		{
+			name:     "failure backoff",
+			spend:    func(t *testing.T, cl client.Client, _ *Arbiter) { setBackoff(t, cl, testNow.Add(3*time.Minute)) },
+			wantEvac: laneDispatchOutcome{reason: "FailureBackoff"},
+		},
+	})
 }
 
 // addForeignRequest adds a migration request Alfred did not write to the
@@ -220,33 +254,32 @@ func TestDispatcherCountsAnotherRequestersMigrationForADomainMove(t *testing.T) 
 	}
 }
 
-// finishMove journals a submitted request of the fixture's source for
-// reason and publishes its terminal status at `at`.
-func finishMove(t *testing.T, d *Dispatcher, cl client.Client, reason string, success bool, at time.Time) {
+// failMove journals a submitted request of prod/a for reason and publishes a
+// failed status row at `at`.
+func failMove(t *testing.T, cl client.Client, reason string, at time.Time) {
 	t.Helper()
-	c := cand("prod/a", "source", "target")
-	c.Reason = reason
-	e, err := newDispatchEntry(c, "isvc-uid", "a-engine", "ir-uid", "fingerprint", at.Add(-10*time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.Phase = dispatchSubmitted
-	appendJournal(t, cl, e)
-	var ir v1beta1.InferenceReplica
-	if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
-		t.Fatal(err)
-	}
-	phase := v1beta1.MigrationPhaseFailed
-	if success {
-		phase = v1beta1.MigrationPhaseCompleted
-	}
+	e := journalSubmittedMove(t, cl, reason, nil, at.Add(-10*time.Minute))
 	done := metav1.NewTime(at)
-	ir.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: e.UUID, Trigger: v1beta1.MigrationTriggerManual, SourceInstance: 0, FromNode: "source",
-		Phase: phase, StartedAt: metav1.NewTime(at.Add(-9 * time.Minute)), Deadline: metav1.NewTime(at.Add(time.Hour)), CompletedAt: &done, Succeeded: &success}}
-	if err := cl.Update(context.Background(), &ir); err != nil {
-		t.Fatal(err)
+	failed := false
+	publishMigrationStatus(t, cl, v1beta1.MigrationStatus{
+		RequestUUID: e.UUID, Trigger: v1beta1.MigrationTriggerManual, SourceInstance: 0, FromNode: "source",
+		Phase: v1beta1.MigrationPhaseFailed, StartedAt: metav1.NewTime(at.Add(-9 * time.Minute)),
+		Deadline: metav1.NewTime(at.Add(time.Hour)), CompletedAt: &done, Succeeded: &failed,
+	})
+}
+
+// openDomainBreaker reconciles breakerMinTrips failed domain moves spaced 20m
+// apart and returns the time of the final failure.
+func openDomainBreaker(t *testing.T, d *Dispatcher, cl client.Client, snap *snapshot.ClusterSnapshot, cfg *config.Config, leader *Arbiter) time.Time {
+	t.Helper()
+	at := testNow.Add(-2 * time.Hour)
+	for range breakerMinTrips {
+		at = at.Add(20 * time.Minute)
+		failMove(t, cl, policy.ReasonDomainFragmentation, at)
+		d.Now = func() time.Time { return at }
+		d.Execute(context.Background(), snap, nil, cfg, leader)
 	}
-	d.Now = func() time.Time { return at }
+	return at
 }
 
 // TestDispatcherDomainFailuresOpenOnlyTheirBreaker: failed domain moves open
@@ -255,12 +288,7 @@ func finishMove(t *testing.T, d *Dispatcher, cl client.Client, reason string, su
 func TestDispatcherDomainFailuresOpenOnlyTheirBreaker(t *testing.T) {
 	d, cl, snap, c, cfg, _ := dispatchFixture(t, false)
 	leader := &Arbiter{Ledger: NewLedger()}
-	at := testNow.Add(-2 * time.Hour)
-	for range breakerMinTrips {
-		at = at.Add(20 * time.Minute)
-		finishMove(t, d, cl.Client, policy.ReasonDomainFragmentation, false, at)
-		d.Execute(context.Background(), snap, nil, cfg, leader)
-	}
+	at := openDomainBreaker(t, d, cl.Client, snap, cfg, leader)
 	if !leader.Ledger.DomainBreakerOpen(at) || leader.Ledger.BreakerOpen(at) {
 		t.Fatalf("after %d failed domain moves: domain breaker open %t, other breaker open %t; want only the domain breaker open",
 			breakerMinTrips, leader.Ledger.DomainBreakerOpen(at), leader.Ledger.BreakerOpen(at))
@@ -287,7 +315,8 @@ func TestReconcileBacksOffOnlyTheFailedMovesKind(t *testing.T) {
 	for reason, wantBackoff := range map[string]bool{policy.ReasonDomainFragmentation: false, policy.ReasonNodeMaintenance: true} {
 		t.Run(reason, func(t *testing.T) {
 			d, cl, _, _, _, _ := dispatchFixture(t, false)
-			finishMove(t, d, cl.Client, reason, false, testNow)
+			d.Now = func() time.Time { return testNow }
+			failMove(t, cl.Client, reason, testNow)
 			_, j, err := loadDispatchJournal(context.Background(), cl.Client, "ome")
 			if err != nil {
 				t.Fatal(err)
@@ -307,39 +336,50 @@ func TestDispatchBudgetKeepsDomainMovesApart(t *testing.T) {
 	other := cand("prod/a", "source", "target")
 	other.Reason = policy.ReasonNodeMaintenance
 	foreign := map[string]string{migrationRequestPrefix + "2f1c7c1e-8f5e-4d55-9a53-3c3f8b7c2d10": `{"schemaVersion":"v1"}`}
+	hourlyDomain := func(n int) func() []dispatchEntry {
+		return func() []dispatchEntry {
+			out := make([]dispatchEntry, 0, n)
+			for i := range n {
+				out = append(out, journalMove(t, fmt.Sprintf("prod/x%d", i), fmt.Sprintf("n%d", i), policy.ReasonDomainFragmentation, true, testNow.Add(-5*time.Minute)))
+			}
+			return out
+		}
+	}
 	for _, tc := range []struct {
-		name               string
-		entries            func() []dispatchEntry
-		annotate           string // workload that carries another requester's migration
-		backoff            bool
-		wantDomain, wantOK string // budget reasons for the domain move and the other move
+		name                  string
+		entries               func() []dispatchEntry
+		annotate              string // workload that carries another requester's migration
+		backoff               bool
+		editCfg               func(*config.Config)
+		wantDomain, wantOther string // budget reasons for the domain move and the other move
 	}{
 		{name: "three unresolved domain moves", entries: func() []dispatchEntry {
 			return []dispatchEntry{unresolvedMove(t, "prod/x1", "n1", policy.ReasonDomainFragmentation),
 				unresolvedMove(t, "prod/x2", "n2", policy.ReasonDomainFragmentation), unresolvedMove(t, "prod/x3", "n3", policy.ReasonDomainFragmentation)}
 		}, wantDomain: "InFlightCap"},
-		{name: "twenty domain moves this hour", entries: func() []dispatchEntry {
-			var out []dispatchEntry
-			for i := range 20 {
-				out = append(out, journalMove(t, fmt.Sprintf("prod/x%d", i), fmt.Sprintf("n%d", i), policy.ReasonDomainFragmentation, true, testNow.Add(-5*time.Minute)))
-			}
-			return out
-		}, wantDomain: "HourlyCap"},
+		{name: "nineteen domain moves this hour and another requester's migration", entries: hourlyDomain(19), annotate: "other", wantOther: "InFlightCap"},
+		{name: "twenty domain moves this hour", entries: hourlyDomain(20), wantDomain: "HourlyCap"},
 		{name: "an unresolved evacuation", entries: func() []dispatchEntry {
 			return []dispatchEntry{unresolvedMove(t, "prod/x1", "n1", policy.ReasonNodeMaintenance)}
-		}, wantOK: "InFlightCap"},
-		{name: "another requester's migration on another workload", annotate: "other", wantOK: "InFlightCap"},
-		{name: "another requester's migration on the moved workload", annotate: "a", wantDomain: "WorkloadBusy", wantOK: "WorkloadBusy"},
+		}, wantOther: "InFlightCap"},
+		{name: "an unresolved evacuation with domain cap of one", entries: func() []dispatchEntry {
+			return []dispatchEntry{unresolvedMove(t, "prod/x1", "n1", policy.ReasonNodeMaintenance)}
+		}, editCfg: func(c *config.Config) { c.Policies.DomainDefragmentation.MaxInFlight = 1 }, wantOther: "InFlightCap"},
+		{name: "another requester's migration on another workload", annotate: "other", wantOther: "InFlightCap"},
+		{name: "another requester's migration on the moved workload", annotate: "a", wantDomain: "WorkloadBusy", wantOther: "WorkloadBusy"},
 		{name: "a domain move of the moved workload", entries: func() []dispatchEntry {
 			return []dispatchEntry{unresolvedMove(t, "prod/a", "n1", policy.ReasonDomainFragmentation)}
-		}, wantDomain: "WorkloadBusy", wantOK: "WorkloadBusy"},
-		{name: "failure backoff of the other moves", backoff: true, wantOK: "FailureBackoff"},
+		}, wantDomain: "WorkloadBusy", wantOther: "WorkloadBusy"},
+		{name: "Alfred's own unresolved evacuation of the moved workload", entries: func() []dispatchEntry {
+			return []dispatchEntry{unresolvedMove(t, "prod/a", "another-node", policy.ReasonNodeMaintenance)}
+		}, wantDomain: "WorkloadBusy", wantOther: "WorkloadBusy"},
+		{name: "a domain move waits for its source node to cool", entries: func() []dispatchEntry {
+			return []dispatchEntry{journalMove(t, "prod/x1", "source", policy.ReasonDomainFragmentation, true, testNow.Add(-5*time.Minute))}
+		}, wantDomain: "NodeCooldown"},
+		{name: "failure backoff of the other moves", backoff: true, wantOther: "FailureBackoff"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			captured := &input.Snapshot{InferenceServices: []v1beta1.InferenceService{
-				{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a", UID: "prod/a-uid"}},
-				{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "other", UID: "prod/other-uid"}},
-			}}
+			captured := capturedOwnersOf("prod/a", "prod/other")
 			for i := range captured.InferenceServices {
 				if captured.InferenceServices[i].Name == tc.annotate {
 					captured.InferenceServices[i].Annotations = foreign
@@ -353,11 +393,15 @@ func TestDispatchBudgetKeepsDomainMovesApart(t *testing.T) {
 				until := testNow.Add(time.Minute)
 				j.BackoffUntil = &until
 			}
-			if got := dispatchBudget(captured, j, domain, config.Default(), testNow, nil); got != tc.wantDomain {
+			cfg := config.Default()
+			if tc.editCfg != nil {
+				tc.editCfg(cfg)
+			}
+			if got := dispatchBudget(captured, j, domain, cfg, testNow, nil); got != tc.wantDomain {
 				t.Errorf("domain move: %q, want %q", got, tc.wantDomain)
 			}
-			if got := dispatchBudget(captured, j, other, config.Default(), testNow, nil); got != tc.wantOK {
-				t.Errorf("evacuation: %q, want %q", got, tc.wantOK)
+			if got := dispatchBudget(captured, j, other, cfg, testNow, nil); got != tc.wantOther {
+				t.Errorf("evacuation: %q, want %q", got, tc.wantOther)
 			}
 		})
 	}
@@ -402,24 +446,72 @@ func addPinnedWorkload(t *testing.T, cl client.Client, name string) {
 	}
 }
 
-// domainMovesFixture is pinnedFixture with the workloads prod/a and those
-// named, each with one pinned move into the target zone, in that order.
-func domainMovesFixture(t *testing.T, names ...string) (*Dispatcher, *dispatchClient, *snapshot.ClusterSnapshot, []policy.Candidate, *config.Config, *Arbiter) {
+type dispatchCase struct {
+	d      *Dispatcher
+	cl     *dispatchClient
+	cfg    *config.Config
+	leader *Arbiter
+	now    time.Time
+	moves  []policy.Candidate
+}
+
+func newDispatchCase(t *testing.T) *dispatchCase {
 	t.Helper()
-	d, cl, _, c, cfg, a := pinnedFixture(t, false)
+	d, cl, _, c, cfg, a := dispatchFixture(t, false)
+	f := &dispatchCase{d: d, cl: cl, cfg: cfg, leader: a, now: testNow, moves: []policy.Candidate{c}}
+	d.Now = func() time.Time { return f.now }
+	return f
+}
+
+func newDomainCase(t *testing.T, names ...string) *dispatchCase {
+	t.Helper()
+	f := newDispatchCase(t)
+	c := f.moves[0]
+	c.Policy, c.Reason = "domaindefragmentation", policy.ReasonDomainFragmentation
+	c.RequiredTarget = &snapshot.MigrationTarget{TopologyKey: "topology.kubernetes.io/zone", Values: []string{"target-zone"}}
+	c.PlacementTimeout = 5 * time.Minute
+	c.Beneficiary = "waiting/gang/engine/0@source-zone"
+	addBeneficiaryGang(t, f.cl.Client, "waiting", "gang")
+	f.d.Options.APIVersion = "v2"
+	f.d.Simulator = simulationFunc(func(context.Context, scheduling.Request) (scheduling.Result, error) {
+		t.Fatal("a pinned move must not be simulated")
+		return scheduling.Result{}, nil
+	})
 	moves := []policy.Candidate{c}
 	for _, name := range names {
-		addPinnedWorkload(t, cl.Client, name)
+		addPinnedWorkload(t, f.cl.Client, name)
 		m := c
 		m.Workload, m.FromNode = types.NamespacedName{Namespace: "prod", Name: name}, name+"-node"
 		moves = append(moves, m)
 	}
-	d.Policies = []policy.Policy{&stubPolicy{out: moves}}
-	snap, err := d.freshObservation(context.Background(), cfg)
+	f.moves = moves
+	f.d.Policies = []policy.Policy{&stubPolicy{out: moves}}
+	return f
+}
+
+func (f *dispatchCase) observe(t *testing.T) *snapshot.ClusterSnapshot {
+	t.Helper()
+	snap, err := f.d.freshObservation(t.Context(), f.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return d, cl, snap, moves, cfg, a
+	return snap
+}
+
+func (f *dispatchCase) runPlanAt(t *testing.T, offset time.Duration, plan ...policy.Candidate) []Decision {
+	t.Helper()
+	f.now = testNow.Add(offset)
+	f.d.Policies = []policy.Policy{&stubPolicy{out: plan}}
+	_, ds := f.d.Execute(t.Context(), f.observe(t), plan, f.cfg, f.leader)
+	return ds
+}
+
+func evacuationsOf(moves []policy.Candidate, reason string) []policy.Candidate {
+	out := make([]policy.Candidate, len(moves))
+	for i, m := range moves {
+		out[i] = evacuationOf(m, reason)
+	}
+	return out
 }
 
 // journaledDomainMoves returns the workloads of the domain moves the journal
@@ -496,17 +588,17 @@ func TestDomainLaneSubmitsMovesUpToMaxInFlightInOnePass(t *testing.T) {
 		lagging     bool
 	}{{3, false}, {2, false}, {2, true}} {
 		t.Run(fmt.Sprintf("maxInFlight=%d/laggingCache=%t", tc.maxInFlight, tc.lagging), func(t *testing.T) {
-			d, cl, snap, moves, cfg, a := domainMovesFixture(t, "b", "c")
+			f := newDomainCase(t, "b", "c")
 			maxInFlight := tc.maxInFlight
-			cfg.Policies.DomainDefragmentation.MaxInFlight = maxInFlight
+			f.cfg.Policies.DomainDefragmentation.MaxInFlight = maxInFlight
 			if tc.lagging {
-				d.CacheReader = frozenCache(t, cl.Client)
+				f.d.CacheReader = frozenCache(t, f.cl.Client)
 			}
-			_, decisions := d.Execute(context.Background(), snap, moves, cfg, a)
-			if cl.patches != maxInFlight {
-				t.Fatalf("%d requests in one pass, want %d", cl.patches, maxInFlight)
+			_, decisions := f.d.Execute(context.Background(), f.observe(t), f.moves, f.cfg, f.leader)
+			if f.cl.patches != maxInFlight {
+				t.Fatalf("%d requests in one pass, want %d", f.cl.patches, maxInFlight)
 			}
-			for i, m := range moves {
+			for i, m := range f.moves {
 				got := decisionFor(t, decisions, m.Workload.String())
 				if i < maxInFlight && (got.DispatchStatus != "submitted" || got.RequestUUID == "") {
 					t.Fatalf("move %d: %+v, want submitted", i, got)
@@ -515,7 +607,7 @@ func TestDomainLaneSubmitsMovesUpToMaxInFlightInOnePass(t *testing.T) {
 					t.Fatalf("move %d: %+v, want withheld InFlightCap", i, got)
 				}
 			}
-			if got := journaledDomainMoves(t, cl.Client); len(got) != maxInFlight {
+			if got := journaledDomainMoves(t, f.cl.Client); len(got) != maxInFlight {
 				t.Fatalf("journaled moves %v, want %d", got, maxInFlight)
 			}
 		})
@@ -525,14 +617,14 @@ func TestDomainLaneSubmitsMovesUpToMaxInFlightInOnePass(t *testing.T) {
 // TestDomainLaneSubmitsTheMoveBehindAWithheldOne: the first move's fresh
 // replay is gone, so it is withheld; the move behind it is still requested.
 func TestDomainLaneSubmitsTheMoveBehindAWithheldOne(t *testing.T) {
-	d, cl, snap, moves, cfg, a := domainMovesFixture(t, "b")
-	d.Policies = []policy.Policy{&stubPolicy{out: moves[1:]}}
-	_, decisions := d.Execute(context.Background(), snap, moves, cfg, a)
+	f := newDomainCase(t, "b")
+	f.d.Policies = []policy.Policy{&stubPolicy{out: f.moves[1:]}}
+	_, decisions := f.d.Execute(context.Background(), f.observe(t), f.moves, f.cfg, f.leader)
 	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "withheld" || got.DispatchReason != "PolicyNoLongerEligible" {
 		t.Fatalf("first move: %+v, want withheld PolicyNoLongerEligible", got)
 	}
-	if got := decisionFor(t, decisions, "prod/b"); got.DispatchStatus != "submitted" || cl.patches != 1 {
-		t.Fatalf("second move: %+v patches=%d, want submitted", got, cl.patches)
+	if got := decisionFor(t, decisions, "prod/b"); got.DispatchStatus != "submitted" || f.cl.patches != 1 {
+		t.Fatalf("second move: %+v patches=%d, want submitted", got, f.cl.patches)
 	}
 }
 
@@ -589,16 +681,30 @@ func TestDomainLaneRequestsOneMoveOfAWorkloadPerPass(t *testing.T) {
 	if cl.patches != 1 || len(journaledDomainMoves(t, cl.Client)) != 1 {
 		t.Fatalf("%d requests for two Instances of one workload, want 1", cl.patches)
 	}
-	submitted := 0
+	if len(decisions) != len(moves) {
+		t.Fatalf("decisions = %d, want %d: %+v", len(decisions), len(moves), decisions)
+	}
+	byInstance := map[int32]Decision{}
 	for _, got := range decisions {
-		if got.DispatchStatus == "submitted" {
+		byInstance[got.Candidate.Instance] = got
+	}
+	var submitted, rejected int
+	for _, inst := range []int32{0, 1} {
+		got, ok := byInstance[inst]
+		if !ok {
+			t.Fatalf("missing decision for instance %d in %+v", inst, decisions)
+		}
+		switch {
+		case got.DispatchStatus == dispatchSubmitted:
 			submitted++
-		} else if got.Admitted || got.Reason != RejectWorkloadBusy {
-			t.Fatalf("the other Instance's move: %+v, want rejected %s", got, RejectWorkloadBusy)
+		case !got.Admitted && got.Reason == RejectWorkloadBusy:
+			rejected++
+		default:
+			t.Fatalf("instance %d = %+v, want submitted or rejected %s", inst, got, RejectWorkloadBusy)
 		}
 	}
-	if submitted != 1 {
-		t.Fatalf("%d moves submitted, want 1: %+v", submitted, decisions)
+	if submitted != 1 || rejected != 1 {
+		t.Fatalf("submitted=%d rejected=%d, want 1 each: %+v", submitted, rejected, decisions)
 	}
 }
 
@@ -607,18 +713,22 @@ func TestDomainLaneRequestsOneMoveOfAWorkloadPerPass(t *testing.T) {
 // counts the two requests of this pass, before any read of its source; the
 // fourth is withheld without a preflight.
 func TestDomainLaneStopsAtTheHourlyCap(t *testing.T) {
-	d, cl, snap, moves, cfg, a := domainMovesFixture(t, "b", "c", "e")
-	cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 2
+	f := newDomainCase(t, "b", "c", "e")
+	f.cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 2
+	snap := f.observe(t)
 	sourceReads := map[string]int{}
-	d.Reader = sourceCaptures(cl.Client.(client.WithWatch), moves, sourceReads)
-	_, decisions := d.Execute(context.Background(), snap, moves, cfg, a)
-	if cl.patches != 2 {
-		t.Fatalf("%d requests, want 2 under an hourly cap of 2", cl.patches)
+	f.d.Reader = sourceCaptures(f.cl.Client.(client.WithWatch), f.moves, sourceReads)
+	_, decisions := f.d.Execute(context.Background(), snap, f.moves, f.cfg, f.leader)
+	if f.cl.patches != 2 {
+		t.Fatalf("%d requests, want 2 under an hourly cap of 2", f.cl.patches)
 	}
 	for _, name := range []string{"prod/c", "prod/e"} {
 		if got := decisionFor(t, decisions, name); got.DispatchStatus != "withheld" || got.DispatchReason != "HourlyCap" {
 			t.Fatalf("%s: %+v, want withheld HourlyCap", name, got)
 		}
+	}
+	if sourceReads["a"] == 0 || sourceReads["b"] == 0 {
+		t.Fatalf("source captures %v: want a and b read", sourceReads)
 	}
 	if sourceReads["c"] != 0 || sourceReads["e"] != 0 {
 		t.Fatalf("source captures %v: want neither c nor e read", sourceReads)
@@ -629,9 +739,10 @@ func TestDomainLaneStopsAtTheHourlyCap(t *testing.T) {
 // deadline passes during the second move's preflight. The first move stays
 // requested and journaled; the others are requested in the next pass.
 func TestDomainLaneLeavesTheRestToTheNextPassAtTheDeadline(t *testing.T) {
-	d, cl, snap, moves, cfg, a := domainMovesFixture(t, "b", "c")
+	f := newDomainCase(t, "b", "c")
+	snap := f.observe(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	replay := &stubPolicy{out: moves}
+	replay := &stubPolicy{out: f.moves}
 	replay.onEvaluate = func() {
 		// The first move's preflight replays twice; the second's first replay
 		// runs past the deadline.
@@ -639,15 +750,18 @@ func TestDomainLaneLeavesTheRestToTheNextPassAtTheDeadline(t *testing.T) {
 			cancel()
 		}
 	}
-	d.Policies = []policy.Policy{replay}
+	f.d.Policies = []policy.Policy{replay}
 	sourceReads := map[string]int{}
-	d.Reader = sourceCaptures(cl.Client.(client.WithWatch), moves, sourceReads)
-	_, decisions := d.Execute(ctx, snap, moves, cfg, a)
+	f.d.Reader = sourceCaptures(f.cl.Client.(client.WithWatch), f.moves, sourceReads)
+	_, decisions := f.d.Execute(ctx, snap, f.moves, f.cfg, f.leader)
+	if sourceReads["a"] == 0 {
+		t.Fatalf("source captures %v: want a read", sourceReads)
+	}
 	if sourceReads["c"] != 0 {
 		t.Fatalf("the third move was preflighted after the deadline: source captures %v", sourceReads)
 	}
-	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || cl.patches != 1 {
-		t.Fatalf("first move: %+v patches=%d, want submitted", got, cl.patches)
+	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || f.cl.patches != 1 {
+		t.Fatalf("first move: %+v patches=%d, want submitted", got, f.cl.patches)
 	}
 	if got := decisionFor(t, decisions, "prod/b"); got.DispatchStatus != "withheld" || got.DispatchReason != "DispatchDeadline" {
 		t.Fatalf("second move: %+v, want withheld DispatchDeadline", got)
@@ -655,35 +769,31 @@ func TestDomainLaneLeavesTheRestToTheNextPassAtTheDeadline(t *testing.T) {
 	if got := decisionFor(t, decisions, "prod/c"); got.DispatchStatus != "withheld" || got.DispatchReason != "DispatchDeadline" {
 		t.Fatalf("third move: %+v, want withheld DispatchDeadline", got)
 	}
-	if got := journaledDomainMoves(t, cl.Client); len(got) != 1 || got[0] != "prod/a" {
+	if got := journaledDomainMoves(t, f.cl.Client); len(got) != 1 || got[0] != "prod/a" {
 		t.Fatalf("journaled moves %v, want only prod/a", got)
 	}
 
-	snap, err := d.freshObservation(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
 	replay.onEvaluate = nil
-	d.Execute(context.Background(), snap, moves, cfg, a)
-	if got := journaledDomainMoves(t, cl.Client); cl.patches != 3 || len(got) != 3 {
-		t.Fatalf("after the next pass: %d requests, journaled %v; want all three", cl.patches, got)
+	f.d.Execute(context.Background(), f.observe(t), f.moves, f.cfg, f.leader)
+	if got := journaledDomainMoves(t, f.cl.Client); f.cl.patches != 3 || len(got) != 3 {
+		t.Fatalf("after the next pass: %d requests, journaled %v; want all three", f.cl.patches, got)
 	}
 }
 
-// TestDomainLaneWaitsAfterAnUncertainWrite: the first request's write fails,
-// so it may or may not have applied. The other moves wait for the next pass,
-// which retries that request first, and one prepared request is left.
+// TestDomainLaneWaitsAfterAnUncertainWrite: when the first request's write
+// fails before applying, it stays prepared and the remaining moves are withheld
+// UnresolvedRequest.
 func TestDomainLaneWaitsAfterAnUncertainWrite(t *testing.T) {
-	d, cl, snap, moves, cfg, a := domainMovesFixture(t, "b", "c")
-	cl.failBeforeApply = true
-	_, decisions := d.Execute(context.Background(), snap, moves, cfg, a)
+	f := newDomainCase(t, "b", "c")
+	f.cl.failBeforeApply = true
+	_, decisions := f.d.Execute(context.Background(), f.observe(t), f.moves, f.cfg, f.leader)
 	for _, name := range []string{"prod/b", "prod/c"} {
 		if got := decisionFor(t, decisions, name); got.DispatchStatus != "withheld" || got.DispatchReason != "UnresolvedRequest" {
 			t.Fatalf("%s: %+v, want withheld UnresolvedRequest", name, got)
 		}
 	}
-	if e := onlyJournalEntry(t, cl.Client); cl.patches != 1 || e.Phase != dispatchPrepared || e.Workload.Name != "a" {
-		t.Fatalf("%d write attempts, journal entry %+v; want one prepared request of prod/a", cl.patches, e)
+	if e := onlyJournalEntry(t, f.cl.Client); f.cl.patches != 1 || e.Phase != dispatchPrepared || e.Workload.Name != "a" {
+		t.Fatalf("%d write attempts, journal entry %+v; want one prepared request of prod/a", f.cl.patches, e)
 	}
 }
 
@@ -712,40 +822,61 @@ func TestAnAbandonedDomainMoveHoldsNothing(t *testing.T) {
 // failed, so its request stays prepared with an attempt. The next pass retries
 // it alone: another admitted domain move waits for a later pass.
 func TestARetriedDomainRequestIsThePassesOnlyWrite(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	now := testNow
-	d.Now = func() time.Time { return now }
-	cl.failBeforeApply = true
-	clockedPass(t, d, cfg, a, &now, 0, moves[0])
-	cl.failBeforeApply = false
-	if e := onlyJournalEntry(t, cl.Client); e.Phase != dispatchPrepared || e.LastAttempt == nil {
-		t.Fatalf("fixture: %+v, want a prepared request with an attempt", e)
+	f := newDomainCase(t, "b")
+	f.cl.failBeforeApply = true
+	f.runPlanAt(t, 0, f.moves[0])
+	f.cl.failBeforeApply = false
+	prepared := onlyJournalEntry(t, f.cl.Client)
+	if prepared.Phase != dispatchPrepared || prepared.LastAttempt == nil {
+		t.Fatalf("fixture: %+v, want a prepared request with an attempt", prepared)
 	}
-	patches := cl.patches
-	clockedPass(t, d, cfg, a, &now, time.Minute, moves...)
-	if j := loadedJournal(t, cl.Client); cl.patches-patches != 1 || len(j.Entries) != 1 {
-		t.Fatalf("%d writes, journal %+v; want only the retried request written", cl.patches-patches, j.Entries)
+	patches := f.cl.patches
+	ds := f.runPlanAt(t, time.Minute, f.moves...)
+	if f.cl.patches-patches != 1 {
+		t.Fatalf("%d writes, want 1", f.cl.patches-patches)
 	}
-}
-
-func ownerRequests(t *testing.T, cl client.Client, workload string) map[string]string {
-	t.Helper()
-	var owner v1beta1.InferenceService
-	if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: workload}, &owner); err != nil {
-		t.Fatal(err)
+	got := onlyJournalEntry(t, f.cl.Client)
+	if got.UUID != prepared.UUID || got.Phase != dispatchSubmitted {
+		t.Fatalf("journal entry = %+v, want submitted %s", got, prepared.UUID)
 	}
-	out := map[string]string{}
-	for key, value := range owner.Annotations {
-		if strings.HasPrefix(key, migrationRequestPrefix) {
-			out[key] = value
-		}
+	want := map[string]string{prepared.UUID: prepared.Payload}
+	if reqs := requestsOn(t, f.cl.Client, "a"); !maps.Equal(reqs, want) {
+		t.Fatalf("requests on prod/a = %v, want %v", reqs, want)
 	}
-	return out
+	if reqs := requestsOn(t, f.cl.Client, "b"); len(reqs) != 0 {
+		t.Fatalf("requests on prod/b = %v, want none", reqs)
+	}
+	if dec := decisionFor(t, ds, "prod/a"); dec.RequestUUID != prepared.UUID || dec.DispatchStatus != dispatchSubmitted {
+		t.Fatalf("prod/a = %s (uuid=%s), want submitted %s", brief(dec), dec.RequestUUID, prepared.UUID)
+	}
 }
 
 // brief is a decision in a few words.
 func brief(d Decision) string {
-	return fmt.Sprintf("admitted=%t %s %s%s", d.Admitted, d.DispatchStatus, d.Reason, d.DispatchReason)
+	return fmt.Sprintf("admitted=%t reason=%q status=%q dispatch=%q", d.Admitted, d.Reason, d.DispatchStatus, d.DispatchReason)
+}
+
+func requireRejected(t *testing.T, got Decision, want string) {
+	t.Helper()
+	if got.Admitted || got.Reason != want || got.DispatchStatus != "" || got.DispatchReason != "" {
+		t.Fatalf("decision = %s, want rejected %q", brief(got), want)
+	}
+}
+
+func requireWithheld(t *testing.T, got Decision, want string) {
+	t.Helper()
+	if !got.Admitted || got.Reason != "" || got.DispatchStatus != "withheld" || got.DispatchReason != want {
+		t.Fatalf("decision = %s, want withheld %q", brief(got), want)
+	}
+}
+
+func requireRejectedOrWithheld(t *testing.T, got Decision, want string) {
+	t.Helper()
+	rejected := !got.Admitted && got.Reason == want && got.DispatchStatus == "" && got.DispatchReason == ""
+	withheld := got.Admitted && got.Reason == "" && got.DispatchStatus == "withheld" && got.DispatchReason == want
+	if !rejected && !withheld {
+		t.Fatalf("decision = %s, want rejected or withheld %q", brief(got), want)
+	}
 }
 
 func feasibleSimulator(calls *int) scheduling.Simulator {
@@ -768,19 +899,14 @@ func evacuationOf(c policy.Candidate, reason string) policy.Candidate {
 // domainMovesInFlight submits the fixture's domain moves of b, c and e and
 // returns the fixture with them in flight: journaled, and on their
 // InferenceServices.
-func domainMovesInFlight(t *testing.T) (*Dispatcher, *dispatchClient, []policy.Candidate, *config.Config) {
+func domainMovesInFlight(t *testing.T) *dispatchCase {
 	t.Helper()
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b", "c", "e")
-	d.Policies = []policy.Policy{&stubPolicy{out: moves[1:]}}
-	snap, err := d.freshObservation(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
+	f := newDomainCase(t, "b", "c", "e")
+	f.runPlanAt(t, 0, f.moves[1:]...)
+	if f.cl.patches != 3 {
+		t.Fatalf("fixture: %d domain moves submitted, want 3", f.cl.patches)
 	}
-	d.Execute(context.Background(), snap, moves[1:], cfg, a)
-	if cl.patches != 3 {
-		t.Fatalf("fixture: %d domain moves submitted, want 3", cl.patches)
-	}
-	return d, cl, moves, cfg
+	return f
 }
 
 // A domain move never holds an evacuation, end to end: three domain moves
@@ -789,14 +915,11 @@ func domainMovesInFlight(t *testing.T) (*Dispatcher, *dispatchClient, []policy.C
 func TestAnEvacuationIsSubmittedBesideDomainMovesInFlight(t *testing.T) {
 	for _, reason := range []string{policy.ReasonNodeUnhealthy, policy.ReasonNodeMaintenance} {
 		t.Run(reason, func(t *testing.T) {
-			d, cl, moves, cfg := domainMovesInFlight(t)
-			evacuation := evacuationOf(moves[0], reason)
-			d.Policies = []policy.Policy{&stubPolicy{out: []policy.Candidate{evacuation}}}
-			d.Simulator = feasibleSimulator(nil)
-			snap, err := d.freshObservation(context.Background(), cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
+			f := domainMovesInFlight(t)
+			evacuation := evacuationOf(f.moves[0], reason)
+			f.d.Policies = []policy.Policy{&stubPolicy{out: []policy.Candidate{evacuation}}}
+			f.d.Simulator = feasibleSimulator(nil)
+			snap := f.observe(t)
 			inFlight := 0
 			for _, w := range snap.Workloads {
 				inFlight += len(w.ActiveMigrations)
@@ -804,9 +927,9 @@ func TestAnEvacuationIsSubmittedBesideDomainMovesInFlight(t *testing.T) {
 			if inFlight != 3 {
 				t.Fatalf("fixture: the observation shows %d migrations in flight, want 3", inFlight)
 			}
-			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{evacuation}, cfg, &Arbiter{Ledger: NewLedger()})
-			if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || cl.patches != 4 {
-				t.Fatalf("%s evacuation beside three domain moves in flight: %+v patches=%d, want submitted", reason, got, cl.patches)
+			_, decisions := f.d.Execute(context.Background(), snap, []policy.Candidate{evacuation}, f.cfg, &Arbiter{Ledger: NewLedger()})
+			if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || f.cl.patches != 4 {
+				t.Fatalf("%s evacuation beside three domain moves in flight: %+v patches=%d, want submitted", reason, got, f.cl.patches)
 			}
 		})
 	}
@@ -820,17 +943,13 @@ func TestANewLeaderKeepsTheDomainCaps(t *testing.T) {
 		want             string
 	}{"in flight": {3, 20, "InFlightCap"}, "hourly": {10, 3, "HourlyCap"}} {
 		t.Run(name, func(t *testing.T) {
-			d, cl, moves, cfg := domainMovesInFlight(t)
-			cfg.Policies.DomainDefragmentation.MaxInFlight, cfg.Policies.DomainDefragmentation.MaxMovesPerHour = tc.inFlight, tc.hourly
-			d.Policies = []policy.Policy{&stubPolicy{out: moves[:1]}}
-			snap, err := d.freshObservation(context.Background(), cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, decisions := d.Execute(context.Background(), snap, moves[:1], cfg, &Arbiter{Ledger: NewLedger()})
-			got := decisionFor(t, decisions, "prod/a")
-			if reason := got.Reason + got.DispatchReason; reason != tc.want || cl.patches != 3 {
-				t.Fatalf("fourth domain move on a new leader: %+v patches=%d, want held by %s", got, cl.patches, tc.want)
+			f := domainMovesInFlight(t)
+			f.cfg.Policies.DomainDefragmentation.MaxInFlight, f.cfg.Policies.DomainDefragmentation.MaxMovesPerHour = tc.inFlight, tc.hourly
+			f.leader = &Arbiter{Ledger: NewLedger()}
+			got := decisionFor(t, f.runPlanAt(t, 0, f.moves[0]), "prod/a")
+			requireRejectedOrWithheld(t, got, tc.want)
+			if f.cl.patches != 3 {
+				t.Fatalf("patches = %d, want 3", f.cl.patches)
 			}
 		})
 	}
@@ -854,40 +973,37 @@ func TestAPreparedDomainRetryObeysTheInFlightCap(t *testing.T) {
 	}
 }
 
+func evacuationAndDomainCase(t *testing.T) (*dispatchCase, []policy.Candidate) {
+	t.Helper()
+	f := newDomainCase(t, "b")
+	evacuation := evacuationOf(f.moves[0], policy.ReasonNodeUnhealthy)
+	plan := []policy.Candidate{f.moves[1], evacuation}
+	f.d.Policies = []policy.Policy{&stubPolicy{out: []policy.Candidate{evacuation, f.moves[1]}}}
+	f.d.Simulator = feasibleSimulator(nil)
+	return f, plan
+}
+
 // An evacuation and a domain move are both requested in one pass.
 func TestBothLanesSubmitInOnePass(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	evacuation := evacuationOf(moves[0], policy.ReasonNodeUnhealthy)
-	d.Policies = []policy.Policy{&stubPolicy{out: []policy.Candidate{evacuation, moves[1]}}}
-	d.Simulator = feasibleSimulator(nil)
-	snap, err := d.freshObservation(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{moves[1], evacuation}, cfg, a)
+	f, plan := evacuationAndDomainCase(t)
+	_, decisions := f.d.Execute(context.Background(), f.observe(t), plan, f.cfg, f.leader)
 	for _, name := range []string{"prod/a", "prod/b"} {
 		if got := decisionFor(t, decisions, name); got.DispatchStatus != "submitted" {
 			t.Fatalf("%s: %+v, want submitted", name, got)
 		}
 	}
-	if _, j, err := loadDispatchJournal(context.Background(), cl.Client, "ome"); err != nil || len(j.Entries) != 2 || cl.patches != 2 {
-		t.Fatalf("journal %+v, %v, patches=%d; want two requests", j, err, cl.patches)
+	if _, j, err := loadDispatchJournal(context.Background(), f.cl.Client, "ome"); err != nil || len(j.Entries) != 2 || f.cl.patches != 2 {
+		t.Fatalf("journal %+v, %v, patches=%d; want two requests", j, err, f.cl.patches)
 	}
 }
 
 // The dispatch deadline passes while the domain move is preflighted; the
 // evacuation is already requested.
 func TestTheEvacuationIsDispatchedBeforeTheDomainMoves(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	evacuation := evacuationOf(moves[0], policy.ReasonNodeUnhealthy)
-	d.Policies = []policy.Policy{&stubPolicy{out: []policy.Candidate{evacuation, moves[1]}}}
-	d.Simulator = feasibleSimulator(nil)
-	snap, err := d.freshObservation(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f, plan := evacuationAndDomainCase(t)
+	snap := f.observe(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	d.Reader = interceptor.NewClient(cl.Client.(client.WithWatch), interceptor.Funcs{
+	f.d.Reader = interceptor.NewClient(f.cl.Client.(client.WithWatch), interceptor.Funcs{
 		List: func(ctx context.Context, w client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if o := (&client.ListOptions{}).ApplyOptions(opts); o.LabelSelector != nil &&
 				o.LabelSelector.Matches(labels.Set{"ome.io/inferenceservice": "b", "component": "engine", "ome.io/instance-index": "0"}) {
@@ -896,9 +1012,9 @@ func TestTheEvacuationIsDispatchedBeforeTheDomainMoves(t *testing.T) {
 			return w.List(ctx, list, opts...)
 		},
 	})
-	_, decisions := d.Execute(ctx, snap, []policy.Candidate{moves[1], evacuation}, cfg, a)
-	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || cl.patches != 1 {
-		t.Fatalf("evacuation: %+v patches=%d, want submitted before the domain move used up the deadline", got, cl.patches)
+	_, decisions := f.d.Execute(ctx, snap, plan, f.cfg, f.leader)
+	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || f.cl.patches != 1 {
+		t.Fatalf("evacuation: %+v patches=%d, want submitted before the domain move used up the deadline", got, f.cl.patches)
 	}
 	if got := decisionFor(t, decisions, "prod/b"); got.DispatchStatus != "withheld" || got.DispatchReason != "DispatchDeadline" {
 		t.Fatalf("domain move: %+v, want withheld DispatchDeadline", got)
@@ -910,12 +1026,7 @@ func TestTheEvacuationIsDispatchedBeforeTheDomainMoves(t *testing.T) {
 func TestTheDomainBreakerSurvivesOtherJournalWrites(t *testing.T) {
 	d, cl, snap, c, cfg, _ := dispatchFixture(t, false)
 	leader := &Arbiter{Ledger: NewLedger()}
-	at := testNow.Add(-2 * time.Hour)
-	for range breakerMinTrips {
-		at = at.Add(20 * time.Minute)
-		finishMove(t, d, cl.Client, policy.ReasonDomainFragmentation, false, at)
-		d.Execute(context.Background(), snap, nil, cfg, leader)
-	}
+	at := openDomainBreaker(t, d, cl.Client, snap, cfg, leader)
 	evacuated := at.Add(31 * time.Minute)
 	d.Now = func() time.Time { return evacuated }
 	snap.Timestamp = evacuated
@@ -931,80 +1042,27 @@ func TestTheDomainBreakerSurvivesOtherJournalWrites(t *testing.T) {
 	}
 }
 
-// TestDispatchBudgetRows checks the budget of each kind of move against
-// Alfred's own requests of the other kind and another requester's migration.
-func TestDispatchBudgetRows(t *testing.T) {
-	domain := pinnedCandidate("prod/a", "source", "target")
-	captured := func(foreignOn string) *input.Snapshot {
-		s := &input.Snapshot{InferenceServices: []v1beta1.InferenceService{
-			{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a", UID: "prod/a-uid"}},
-			{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "other", UID: "prod/other-uid"}},
-		}}
-		for i := range s.InferenceServices {
-			if s.InferenceServices[i].Name == foreignOn {
-				s.InferenceServices[i].Annotations = map[string]string{migrationRequestPrefix + "2f1c7c1e-8f5e-4d55-9a53-3c3f8b7c2d10": `{"schemaVersion":"v1"}`}
-			}
-		}
-		return s
-	}
-	t.Run("Alfred's own unresolved evacuation of the moved workload", func(t *testing.T) {
-		// The workload's busy state is judged before the other kind's
-		// requests leave the budget. The evacuation left another node, so no
-		// node cooldown stands in for the missing check.
-		j := &dispatchJournal{Version: "v1", Entries: []dispatchEntry{unresolvedMove(t, "prod/a", "another-node", policy.ReasonNodeMaintenance)}}
-		if got := dispatchBudget(captured(""), j, domain, config.Default(), testNow, nil); got != "WorkloadBusy" {
-			t.Fatalf("domain move of a workload Alfred is evacuating: %q, want WorkloadBusy", got)
-		}
-	})
-	t.Run("another requester's migration is not a domain move of this hour", func(t *testing.T) {
-		// 19 domain moves this hour and a migration Alfred did not request.
-		j := &dispatchJournal{Version: "v1"}
-		for i := range 19 {
-			j.Entries = append(j.Entries, journalMove(t, fmt.Sprintf("prod/x%d", i), fmt.Sprintf("n%d", i), policy.ReasonDomainFragmentation, true, testNow.Add(-5*time.Minute)))
-		}
-		if got := dispatchBudget(captured("other"), j, domain, config.Default(), testNow, nil); got != "" {
-			t.Fatalf("domain move with 19 domain moves this hour and another requester's migration: %q, want allowed", got)
-		}
-	})
-	t.Run("Alfred's own evacuation in flight takes no domain slot", func(t *testing.T) {
-		// With a domain cap of one, an evacuation of another workload in
-		// flight leaves the slot free.
-		cfg := config.Default()
-		cfg.Policies.DomainDefragmentation.MaxInFlight = 1
-		j := &dispatchJournal{Version: "v1", Entries: []dispatchEntry{unresolvedMove(t, "prod/x1", "n1", policy.ReasonNodeMaintenance)}}
-		if got := dispatchBudget(captured(""), j, domain, cfg, testNow, nil); got != "" {
-			t.Fatalf("domain move beside Alfred's evacuation of another workload: %q, want allowed", got)
-		}
-	})
-	t.Run("a domain move waits for its source node to cool", func(t *testing.T) {
-		// Another Instance left the same node five minutes ago.
-		j := &dispatchJournal{Version: "v1", Entries: []dispatchEntry{journalMove(t, "prod/x1", "source", policy.ReasonDomainFragmentation, true, testNow.Add(-5*time.Minute))}}
-		if got := dispatchBudget(captured(""), j, domain, config.Default(), testNow, nil); got != "NodeCooldown" {
-			t.Fatalf("domain move off a node another move left five minutes ago: %q, want NodeCooldown", got)
-		}
-	})
-}
-
 // With maxInFlight 2 the third move reaches the cap in its preflight and the
 // fourth is not replayed.
 func TestTheInFlightCapStopsTheWalk(t *testing.T) {
-	d, cl, snap, moves, cfg, a := domainMovesFixture(t, "b", "c", "e")
-	cfg.Policies.DomainDefragmentation.MaxInFlight = 2
-	replay := &stubPolicy{out: moves}
-	d.Policies = []policy.Policy{replay}
-	_, decisions := d.Execute(context.Background(), snap, moves, cfg, a)
+	f := newDomainCase(t, "b", "c", "e")
+	f.cfg.Policies.DomainDefragmentation.MaxInFlight = 2
+	replay := &stubPolicy{out: f.moves}
+	f.d.Policies = []policy.Policy{replay}
+	_, decisions := f.d.Execute(context.Background(), f.observe(t), f.moves, f.cfg, f.leader)
 	// Two replays for each requested move, one for the move that meets the cap.
-	if got := decisionFor(t, decisions, "prod/e"); cl.patches != 2 || got.DispatchReason != "InFlightCap" || atomic.LoadInt64(&replay.calls) != 5 {
-		t.Fatalf("patches=%d, fourth move %+v, %d policy replays; want two requests, and the fourth move withheld InFlightCap without a replay", cl.patches, got, replay.calls)
+	if got := decisionFor(t, decisions, "prod/e"); f.cl.patches != 2 || got.DispatchReason != "InFlightCap" || atomic.LoadInt64(&replay.calls) != 5 {
+		t.Fatalf("patches=%d, fourth move %+v, %d policy replays; want two requests, and the fourth move withheld InFlightCap without a replay", f.cl.patches, got, replay.calls)
 	}
 }
 
 // A journal read that fails after a submission stops the domain lane.
 func TestAFailedJournalReadStopsTheDomainLane(t *testing.T) {
-	d, cl, snap, moves, cfg, a := domainMovesFixture(t, "b", "c")
+	f := newDomainCase(t, "b", "c")
+	snap := f.observe(t)
 	patched, reads := false, 0
-	cl.beforePatch = func() { patched = true }
-	d.Reader = interceptor.NewClient(cl.Client.(client.WithWatch), interceptor.Funcs{
+	f.cl.beforePatch = func() { patched = true }
+	f.d.Reader = interceptor.NewClient(f.cl.Client.(client.WithWatch), interceptor.Funcs{
 		Get: func(ctx context.Context, w client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if _, ok := obj.(*corev1.ConfigMap); ok && key.Name == dispatchStateName && patched {
 				// The first read after the request records it; the second is the
@@ -1016,9 +1074,9 @@ func TestAFailedJournalReadStopsTheDomainLane(t *testing.T) {
 			return w.Get(ctx, key, obj, opts...)
 		},
 	})
-	_, decisions := d.Execute(context.Background(), snap, moves, cfg, a)
-	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || cl.patches != 1 {
-		t.Fatalf("first move: %+v patches=%d, want submitted", got, cl.patches)
+	_, decisions := f.d.Execute(context.Background(), snap, f.moves, f.cfg, f.leader)
+	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || f.cl.patches != 1 {
+		t.Fatalf("first move: %+v patches=%d, want submitted", got, f.cl.patches)
 	}
 	for _, name := range []string{"prod/b", "prod/c"} {
 		if got := decisionFor(t, decisions, name); got.DispatchStatus != "withheld" || got.DispatchReason != "JournalUnavailable" {
@@ -1051,13 +1109,21 @@ func TestOneRequestForAWorkloadAcrossTheLanes(t *testing.T) {
 	d.Simulator = feasibleSimulator(nil)
 	cl.failBeforeApply = true
 	d.Execute(context.Background(), snap, []policy.Candidate{evacuation}, cfg, a)
-	if e := onlyJournalEntry(t, cl.Client); e.Phase != dispatchPrepared {
-		t.Fatalf("fixture: %+v, want a prepared evacuation", e)
+	prepared := onlyJournalEntry(t, cl.Client)
+	if prepared.Phase != dispatchPrepared {
+		t.Fatalf("phase = %s, want prepared", prepared.Phase)
 	}
 	cl.failBeforeApply = false
 	d.CacheReader = frozenCache(t, cl.Client)
-	_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
-	if got := ownerRequests(t, cl.Client, "a"); len(got) != 1 {
-		t.Fatalf("%d requests on prod/a, want 1: %v\ndecisions: %+v", len(got), got, decisions)
+	_, ds := d.Execute(t.Context(), snap, []policy.Candidate{c}, cfg, a)
+	want := map[string]string{prepared.UUID: prepared.Payload}
+	if got := requestsOn(t, cl.Client, "a"); !maps.Equal(got, want) {
+		t.Fatalf("requests = %v, want %v", got, want)
+	}
+	if got := decisionOf(t, ds, evacuation.Policy); got.DispatchStatus != dispatchSubmitted || got.RequestUUID != prepared.UUID {
+		t.Fatalf("evacuation = %s (uuid=%s), want submitted %s", brief(got), got.RequestUUID, prepared.UUID)
+	}
+	if got := decisionOf(t, ds, c.Policy); got.DispatchReason != RejectWorkloadBusy {
+		t.Fatalf("domain move = %s, want %s", brief(got), RejectWorkloadBusy)
 	}
 }

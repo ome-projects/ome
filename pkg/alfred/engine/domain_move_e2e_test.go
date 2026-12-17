@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -126,7 +126,7 @@ func newDomainWorld(t *testing.T) *domainWorld {
 	st := &ir.Status
 	st.Replicas, st.ReadyReplicas, st.ServingReplicas, st.AvailableReplicas, st.UpdatedReplicas, st.UpdatedReadyReplicas = 1, 1, 1, 1, 1, 1
 	updateObject(t, c, &ir)
-	addDomainGang(t, c)
+	addGang(t, c, "gang", nil)
 
 	w := &domainWorld{cl: cl, now: testNow, cache: transformedReader{Reader: c}}
 	d.Now = func() time.Time { return w.now }
@@ -152,16 +152,15 @@ func newDomainWorld(t *testing.T) *domainWorld {
 	return w
 }
 
-// addDomainGang adds prod/gang: an OMENative Instance of a leader and a
-// worker of 8 GPUs each, both pending and refused by the scheduler for ten
-// minutes, tolerating the nodes' taint.
-func addDomainGang(t *testing.T, c client.Client) {
+// addGang adds prod/<name>, an OMENative Instance of a leader and worker of 8
+// GPUs each, both pending and refused by the scheduler for ten minutes.
+func addGang(t *testing.T, c client.Client, name string, edit func(*corev1.Pod)) {
 	t.Helper()
-	addGang(t, c, "gang", nil)
+	replica, runners := createGangOwnerAndReplica(t, c, name)
+	createGangPods(t, c, name, replica, runners, edit)
 }
 
-// addGang adds prod/<name>, a gang like prod/gang whose pods edit changes.
-func addGang(t *testing.T, c client.Client, name string, edit func(*corev1.Pod)) {
+func createGangOwnerAndReplica(t *testing.T, c client.Client, name string) (*v1beta1.InferenceReplica, []v1beta1.Runner) {
 	t.Helper()
 	var isvc v1beta1.InferenceService
 	getObject(t, c, "prod", "a", &isvc)
@@ -186,13 +185,18 @@ func addGang(t *testing.T, c client.Client, name string, edit func(*corev1.Pod))
 	leader.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")}
 	worker := *leader.DeepCopy()
 	worker.Name = v1beta1.RunnerNameWorker
-	replica.Spec.Runners = []v1beta1.Runner{leader, worker}
+	runners := []v1beta1.Runner{leader, worker}
+	replica.Spec.Runners = runners
 	replica.Status.CurrentRevision, replica.Status.UpdateRevision = name+"-engine-rev-a", name+"-engine-rev-a"
 	replica.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{{Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceCreating,
 		TargetRevision: name + "-engine-rev-a", PodCount: 2, Admitted: true}}
 	createObject(t, c, replica)
+	return replica, runners
+}
 
-	for _, runner := range []v1beta1.Runner{leader, worker} {
+func createGangPods(t *testing.T, c client.Client, name string, replica *v1beta1.InferenceReplica, runners []v1beta1.Runner, edit func(*corev1.Pod)) {
+	t.Helper()
+	for _, runner := range runners {
 		runnerName := string(runner.Name)
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: name + "-engine-0-" + runnerName, UID: types.UID(name + "-" + runnerName),
@@ -208,6 +212,91 @@ func addGang(t *testing.T, c client.Client, name string, edit func(*corev1.Pod))
 			edit(pod)
 		}
 		createObject(t, c, pod)
+	}
+}
+
+// addLateGang adds prod/b in late-zone beside a free node, restricts prod/a to
+// mainNodes and prod/gang to source-zone, and adds a gated gang prod/late
+// restricted to late-zone.
+func (w *domainWorld) addLateGang(t *testing.T, mainNodes ...string) {
+	t.Helper()
+	c := w.cl.Client
+	addPinnedWorkload(t, c, "b")
+	var node corev1.Node
+	getObject(t, c, "", "b-node", &node)
+	node.Labels["topology.kubernetes.io/zone"] = "late-zone"
+	updateObject(t, c, &node)
+	node.ObjectMeta = metav1.ObjectMeta{Name: "b-spare", UID: "b-spare", Labels: map[string]string{"kubernetes.io/hostname": "b-spare", "topology.kubernetes.io/zone": "late-zone"}}
+	createObject(t, c, &node)
+	for _, name := range mainNodes {
+		getObject(t, c, "", name, &node)
+		node.Labels["example.com/pool"] = "main"
+		updateObject(t, c, &node)
+	}
+	var source corev1.Pod
+	getObject(t, c, "prod", "source-pod", &source)
+	source.Spec.NodeSelector = map[string]string{"example.com/pool": "main"}
+	updateObject(t, c, &source)
+	for _, runner := range []string{"leader", "worker"} {
+		var pod corev1.Pod
+		getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
+		pod.Spec.NodeSelector = map[string]string{"topology.kubernetes.io/zone": "source-zone"}
+		updateObject(t, c, &pod)
+	}
+	addGang(t, c, "late", func(pod *corev1.Pod) {
+		pod.Spec.NodeSelector = map[string]string{"topology.kubernetes.io/zone": "late-zone"}
+		pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "example.com/admission"}}
+	})
+}
+
+// completeMove publishes e as completed in zone at completedAt, advances
+// prod/a's replica to instance 1, and replaces source-pod with a-surge on
+// destNode.
+func (w *domainWorld) completeMove(t *testing.T, e dispatchEntry, zone, destNode string, completedAt time.Time) {
+	t.Helper()
+	c := w.cl.Client
+	completed := metav1.NewTime(completedAt)
+	w.setMigration(t, e.UUID, zone, v1beta1.MigrationPhaseCompleted, func(m *v1beta1.MigrationStatus) {
+		m.SurgeInstance, m.CompletedAt = ptr.To[int32](1), &completed
+	})
+	removeRequest(t, c, "a", e.UUID)
+	var ir v1beta1.InferenceReplica
+	getObject(t, c, "prod", "a-engine", &ir)
+	moved := ir.Status.InstanceStatuses[0]
+	moved.Index = 1
+	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{moved}
+	updateObject(t, c, &ir)
+	var source corev1.Pod
+	getObject(t, c, "prod", "source-pod", &source)
+	if err := c.Delete(context.Background(), &source); err != nil {
+		t.Fatal(err)
+	}
+	surge := source.DeepCopy()
+	surge.ObjectMeta = metav1.ObjectMeta{Namespace: "prod", Name: "a-surge", UID: "surge-uid", Labels: maps.Clone(source.Labels), OwnerReferences: source.OwnerReferences}
+	surge.Labels["ome.io/instance-index"] = "1"
+	surge.Spec.NodeName = destNode
+	createObject(t, c, surge)
+}
+
+// bindGang binds prod/<name>'s leader and worker pods onto the named nodes.
+func (w *domainWorld) bindGang(t *testing.T, name, leaderNode, workerNode string) {
+	t.Helper()
+	for runner, node := range map[string]string{"leader": leaderNode, "worker": workerNode} {
+		var pod corev1.Pod
+		getObject(t, w.cl.Client, "prod", name+"-engine-0-"+runner, &pod)
+		pod.Spec.NodeName = node
+		pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}}}
+		updateObject(t, w.cl.Client, &pod)
+	}
+}
+
+func (w *domainWorld) ungateGang(t *testing.T, name string) {
+	t.Helper()
+	for _, runner := range []string{"leader", "worker"} {
+		var pod corev1.Pod
+		getObject(t, w.cl.Client, "prod", name+"-engine-0-"+runner, &pod)
+		pod.Spec.SchedulingGates = nil
+		updateObject(t, w.cl.Client, &pod)
 	}
 }
 
@@ -238,15 +327,43 @@ func (w *domainWorld) pass(at time.Time) {
 	w.loop.RunOnce(context.Background())
 }
 
-// gangState is what the last evaluation did for the waiting gang of two
-// nodes, or "" when no such gang waits.
-func (w *domainWorld) gangState() string {
-	for _, state := range []string{"Room", "Requested", "DomainLimit", "NoQuota", "NoPlan"} {
-		if testutil.ToFloat64(w.loop.Metrics.DomainWaitingGangs.WithLabelValues("nvidia.com/gpu", "2", state)) == 1 {
-			return state
+// gangStates returns the exported waiting-gang gauge counts by state for the
+// test pool and two-node gang size.
+func (w *domainWorld) gangStates(t *testing.T) map[string]float64 {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(w.loop.Metrics.DomainWaitingGangs)
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]float64{}
+	for _, family := range families {
+		for _, sample := range family.Metric {
+			var pool, nodes, state string
+			for _, label := range sample.Label {
+				switch label.GetName() {
+				case "pool":
+					pool = label.GetValue()
+				case "nodes":
+					nodes = label.GetValue()
+				case "state":
+					state = label.GetValue()
+				}
+			}
+			if pool == "nvidia.com/gpu" && nodes == "2" {
+				got[state] = sample.GetGauge().GetValue()
+			}
 		}
 	}
-	return ""
+	return got
+}
+
+func (w *domainWorld) requireGangStates(t *testing.T, want map[string]float64) {
+	t.Helper()
+	if got := w.gangStates(t); !maps.Equal(got, want) {
+		t.Fatalf("gang states = %v, want %v", got, want)
+	}
 }
 
 // requested returns the journal's newest entry and the zone its request
@@ -258,13 +375,21 @@ func (w *domainWorld) requested(t *testing.T) (dispatchEntry, string) {
 		t.Fatal("no request journaled")
 	}
 	e := j.Entries[len(j.Entries)-1]
-	req, err := requestForEntry(e)
-	if err != nil || e.Workload.String() != "prod/a" || req.SchemaVersion != "v2" || req.Reason != policy.ReasonDomainFragmentation ||
-		req.RequiredTarget == nil || req.RequiredTarget.TopologyKey != "topology.kubernetes.io/zone" || len(req.RequiredTarget.Values) != 1 {
-		t.Fatalf("journal entry %+v, request %+v %v; want a version 2 domain move of prod/a into one zone", e, req, err)
+	if e.Workload.String() != "prod/a" {
+		t.Fatalf("workload = %s, want prod/a", e.Workload)
+	}
+	req := decodeEntryRequest(t, e)
+	if req.SchemaVersion != "v2" {
+		t.Errorf("version = %q, want v2", req.SchemaVersion)
+	}
+	if req.Reason != policy.ReasonDomainFragmentation {
+		t.Errorf("reason = %q, want %q", req.Reason, policy.ReasonDomainFragmentation)
+	}
+	if req.RequiredTarget == nil || req.RequiredTarget.TopologyKey != "topology.kubernetes.io/zone" || len(req.RequiredTarget.Values) != 1 {
+		t.Fatalf("required target = %+v, want one topology.kubernetes.io/zone value", req.RequiredTarget)
 	}
 	if got := j.records.Requests[e.UUID].Beneficiary; got != "prod/gang/engine/0@source-zone" {
-		t.Fatalf("request charged to %q, want the gang and the zone emptied for it", got)
+		t.Fatalf("request charged to %q, want prod/gang/engine/0@source-zone", got)
 	}
 	return e, req.RequiredTarget.Values[0]
 }
@@ -292,9 +417,13 @@ func requestAndAccept(t *testing.T, w *domainWorld) (dispatchEntry, string) {
 	t.Helper()
 	w.pass(testNow)
 	e, zone := w.requested(t)
-	if requests := requestsOn(t, w.cl.Client, "a"); len(requests) != 1 || requests[e.UUID] != e.Payload || e.Phase != dispatchSubmitted || w.gangState() != "Requested" {
-		t.Fatalf("first pass: requests %v, entry %+v, gang %q; want the move submitted for the gang", requests, e, w.gangState())
+	if e.Phase != dispatchSubmitted {
+		t.Fatalf("first pass phase = %s, want %s", e.Phase, dispatchSubmitted)
 	}
+	if got := requestsOn(t, w.cl.Client, "a"); !maps.Equal(got, map[string]string{e.UUID: e.Payload}) {
+		t.Fatalf("first pass requests = %v, want payload for %s", got, e.UUID)
+	}
+	w.requireGangStates(t, map[string]float64{"Requested": 1})
 	if zone != "target-zone" && zone != "other-zone" {
 		t.Fatalf("move required into %s, want a zone with a free node", zone)
 	}
@@ -302,9 +431,16 @@ func requestAndAccept(t *testing.T, w *domainWorld) (dispatchEntry, string) {
 	removeRequest(t, w.cl.Client, "a", e.UUID)
 	patches := w.cl.patches
 	w.pass(testNow.Add(time.Minute))
-	if j := loadedJournal(t, w.cl.Client); len(j.Entries) != 1 || w.cl.patches != patches || len(requestsOn(t, w.cl.Client, "a")) != 0 || w.gangState() != "Room" {
-		t.Fatalf("pass after acceptance: journal %+v, %d new writes, gang %q; want nothing more asked and the gang's room coming", j.Entries, w.cl.patches-patches, w.gangState())
+	if entries := loadedJournal(t, w.cl.Client).Entries; len(entries) != 1 {
+		t.Fatalf("pass after acceptance: journal = %+v, want 1 entry", entries)
 	}
+	if w.cl.patches != patches {
+		t.Fatalf("pass after acceptance: %d new writes, want 0", w.cl.patches-patches)
+	}
+	if got := requestsOn(t, w.cl.Client, "a"); len(got) != 0 {
+		t.Fatalf("pass after acceptance: requests = %v, want none", got)
+	}
+	w.requireGangStates(t, map[string]float64{"Room": 1})
 	return e, zone
 }
 
@@ -318,40 +454,23 @@ func TestTheDomainPolicyMovesAnInstanceForAWaitingGang(t *testing.T) {
 	e, zone := requestAndAccept(t, w)
 
 	c := w.cl.Client
-	completed := metav1.NewTime(testNow.Add(150 * time.Second))
-	w.setMigration(t, e.UUID, zone, v1beta1.MigrationPhaseCompleted, func(m *v1beta1.MigrationStatus) {
-		m.SurgeInstance, m.CompletedAt = ptr.To[int32](1), &completed
-	})
-	var ir v1beta1.InferenceReplica
-	getObject(t, c, "prod", "a-engine", &ir)
-	moved := ir.Status.InstanceStatuses[0]
-	moved.Index = 1
-	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{moved}
-	updateObject(t, c, &ir)
-	var source corev1.Pod
-	getObject(t, c, "prod", "source-pod", &source)
-	if err := c.Delete(context.Background(), &source); err != nil {
-		t.Fatal(err)
-	}
-	surge := source.DeepCopy()
-	surge.ObjectMeta = metav1.ObjectMeta{Namespace: "prod", Name: "a-surge", UID: "surge-uid", Labels: maps.Clone(source.Labels), OwnerReferences: source.OwnerReferences}
-	surge.Labels["ome.io/instance-index"] = "1"
-	surge.Spec.NodeName = map[string]string{"target-zone": "target", "other-zone": "other"}[zone]
-	createObject(t, c, surge)
-	for node, runner := range map[string]string{"source": "leader", "source-2": "worker"} {
-		var pod corev1.Pod
-		getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
-		pod.Spec.NodeName = node
-		pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}}}
-		updateObject(t, c, &pod)
-	}
+	destNode := map[string]string{"target-zone": "target", "other-zone": "other"}[zone]
+	w.completeMove(t, e, zone, destNode, testNow.Add(150*time.Second))
+	w.bindGang(t, "gang", "source", "source-2")
 
 	patches := w.cl.patches
 	w.pass(testNow.Add(3 * time.Minute))
 	j := loadedJournal(t, c)
-	if len(j.Entries) != 1 || j.Entries[0].Phase != dispatchCompleted || w.cl.patches != patches || w.gangState() != "" {
-		t.Fatalf("pass after the move: journal %+v, %d new writes, gang %q; want the move completed and nothing asked", j.Entries, w.cl.patches-patches, w.gangState())
+	if len(j.Entries) != 1 {
+		t.Fatalf("pass after the move: journal = %+v, want 1 entry", j.Entries)
 	}
+	if j.Entries[0].Phase != dispatchCompleted {
+		t.Errorf("pass after the move: phase = %s, want %s", j.Entries[0].Phase, dispatchCompleted)
+	}
+	if w.cl.patches != patches {
+		t.Errorf("pass after the move: %d new writes, want 0", w.cl.patches-patches)
+	}
+	w.requireGangStates(t, nil)
 }
 
 // TestADomainMoveThatMissesItsPlacementTimeoutMovesElsewhere: the move's
@@ -383,9 +502,10 @@ func TestADomainMoveThatMissesItsPlacementTimeoutMovesElsewhere(t *testing.T) {
 
 	w.pass(ended.Add(31 * time.Minute))
 	next, other := w.requested(t)
-	if next.UUID == e.UUID || other == zone || w.gangState() != "Requested" {
-		t.Fatalf("after the cooldown: request %s into %s, gang %q; want a new request into another zone than %s", next.UUID, other, w.gangState(), zone)
+	if next.UUID == e.UUID || other == zone {
+		t.Fatalf("after the cooldown: request %s into %s; want a new request into another zone than %s", next.UUID, other, zone)
 	}
+	w.requireGangStates(t, map[string]float64{"Requested": 1})
 	t.Logf("first move into %s, second into %s", zone, other)
 }
 
@@ -405,13 +525,13 @@ func TestALostCheckpointStillCountsTheGangsDomain(t *testing.T) {
 			}
 			c := w.cl.Client
 			if lost {
-				w.cl.failJournalAt = 3
+				w.cl.failSubmissionCheckpoint()
 			}
 			w.pass(testNow)
-			w.cl.failJournalAt = 0
+			w.cl.clearFaults()
 			e, zone := w.requested(t)
-			if len(requestsOn(t, c, "a")) != 1 || (e.Phase == dispatchPrepared) != lost {
-				t.Fatalf("fixture: entry %+v, want the request written", e)
+			if len(requestsOn(t, c, "a")) != 1 || e.LastAttempt == nil || (e.Phase == dispatchPrepared) != lost {
+				t.Fatalf("fixture: entry %+v, want the request written (lost=%t)", e, lost)
 			}
 			w.setMigration(t, e.UUID, zone, v1beta1.MigrationPhaseCompleted, func(m *v1beta1.MigrationStatus) {
 				m.CompletedAt = ptr.To(metav1.NewTime(testNow.Add(2 * time.Minute)))
@@ -448,9 +568,10 @@ func TestALostCheckpointStillCountsTheGangsDomain(t *testing.T) {
 			}
 			w.loop.Arbiter = &Arbiter{Ledger: NewLedger()}
 			w.pass(testNow.Add(45 * time.Minute))
-			if w.cl.patches != 1 || w.gangState() != "DomainLimit" {
-				t.Fatalf("%d writes, gang %q, charges %v; want no second zone for the gang", w.cl.patches, w.gangState(), beneficiaryRequests(loadedJournal(t, c)))
+			if w.cl.patches != 1 {
+				t.Fatalf("%d writes, charges %v; want no second zone for the gang", w.cl.patches, beneficiaryRequests(loadedJournal(t, c)))
 			}
+			w.requireGangStates(t, map[string]float64{"DomainLimit": 1})
 		})
 	}
 }
@@ -535,33 +656,7 @@ func TestARequestHoldsItsZoneWhileTheReplicaCacheLags(t *testing.T) {
 				ctx := context.Background()
 				w := newDomainWorld(t)
 				c := w.cl.Client
-				addPinnedWorkload(t, c, "b")
-				var node corev1.Node
-				getObject(t, c, "", "b-node", &node)
-				node.Labels["topology.kubernetes.io/zone"] = "late-zone"
-				updateObject(t, c, &node)
-				node.ObjectMeta = metav1.ObjectMeta{Name: "b-spare", UID: "b-spare", Labels: map[string]string{"kubernetes.io/hostname": "b-spare", "topology.kubernetes.io/zone": "late-zone"}}
-				createObject(t, c, &node)
-				// prod/a runs only on nodes outside late-zone.
-				for _, name := range []string{"source", "source-2", "target", "other"} {
-					getObject(t, c, "", name, &node)
-					node.Labels["example.com/pool"] = "main"
-					updateObject(t, c, &node)
-				}
-				var source corev1.Pod
-				getObject(t, c, "prod", "source-pod", &source)
-				source.Spec.NodeSelector = map[string]string{"example.com/pool": "main"}
-				updateObject(t, c, &source)
-				for _, runner := range []string{"leader", "worker"} {
-					var pod corev1.Pod
-					getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
-					pod.Spec.NodeSelector = map[string]string{"topology.kubernetes.io/zone": "source-zone"}
-					updateObject(t, c, &pod)
-				}
-				addGang(t, c, "late", func(pod *corev1.Pod) {
-					pod.Spec.NodeSelector = map[string]string{"topology.kubernetes.io/zone": "late-zone"}
-					pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "example.com/admission"}}
-				})
+				w.addLateGang(t, "source", "source-2", "target", "other")
 				if quota {
 					addOneReplacementQueue(t, c)
 				}
@@ -579,102 +674,32 @@ func TestARequestHoldsItsZoneWhileTheReplicaCacheLags(t *testing.T) {
 					if err := c.Delete(ctx, &pod); err != nil {
 						t.Fatal(err)
 					}
-					getObject(t, c, "prod", "late-engine-0-"+runner, &pod)
-					pod.Spec.SchedulingGates = nil
-					updateObject(t, c, &pod)
 				}
+				w.ungateGang(t, "late")
 
 				w.pass(testNow.Add(time.Minute))
 				entries := loadedJournal(t, c).Entries
 				i := slices.IndexFunc(entries, func(e dispatchEntry) bool { return e.Workload.Name == "b" })
 				if quota {
-					if i >= 0 {
-						t.Fatalf("journal %+v, gang %q: want no second move while the first holds the queue's one replacement", entries, w.gangState())
+					if i >= 0 || len(requestsOn(t, c, "b")) != 0 {
+						t.Fatalf("journal %+v, requests %v: want no second move while the first holds the queue's one replacement", entries, requestsOn(t, c, "b"))
 					}
+					w.requireGangStates(t, map[string]float64{"NoQuota": 1})
 					return
 				}
-				if i < 0 {
-					t.Fatalf("journal of %d entries, gang %q: want a move of prod/b for the second gang", len(entries), w.gangState())
+				if i < 0 || len(requestsOn(t, c, "b")) != 1 {
+					t.Fatalf("journal of %d entries, requests %v: want a move of prod/b for the second gang", len(entries), requestsOn(t, c, "b"))
 				}
-				req, err := requestForEntry(entries[i])
-				if err != nil || req.RequiredTarget == nil || req.RequiredTarget.Values[0] == zone {
-					t.Fatalf("move of prod/b required into %+v, %v; want another zone than %s, which the first move holds", req.RequiredTarget, err, zone)
+				req := decodeEntryRequest(t, entries[i])
+				if req.RequiredTarget == nil || len(req.RequiredTarget.Values) != 1 {
+					t.Fatalf("prod/b required target = %+v, want one zone", req.RequiredTarget)
 				}
+				if req.RequiredTarget.Values[0] == zone {
+					t.Fatalf("move of prod/b targeted %s, which the first move holds", zone)
+				}
+				w.requireGangStates(t, map[string]float64{"Requested": 1})
 			})
 		}
-	}
-}
-
-// TestNoRequestForAGangDeletedBehindTheCache: the waiting gang is deleted,
-// with its pods, while the cache still shows it waiting. The domain
-// policy, observing through the cache, plans the move for it, and nothing is
-// written. The control keeps the gang.
-func TestNoRequestForAGangDeletedBehindTheCache(t *testing.T) {
-	for _, deleted := range []bool{false, true} {
-		t.Run(fmt.Sprintf("deleted=%t", deleted), func(t *testing.T) {
-			ctx := context.Background()
-			w := newDomainWorld(t)
-			c := w.cl.Client
-			w.observeThrough(transformedReader{Reader: frozenCache(t, c)})
-			if deleted {
-				var gang v1beta1.InferenceService
-				getObject(t, c, "prod", "gang", &gang)
-				for _, runner := range []string{"leader", "worker"} {
-					var pod corev1.Pod
-					getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
-					if err := c.Delete(ctx, &pod); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if err := c.Delete(ctx, &gang); err != nil {
-					t.Fatal(err)
-				}
-			}
-			w.pass(testNow)
-			entries := loadedJournal(t, c).Entries
-			if deleted != (w.cl.patches == 0 && len(entries) == 0) || w.gangState() != "Requested" {
-				t.Fatalf("%d writes, journal %+v, gang %q; want the move planned and written only for a gang that exists", w.cl.patches, entries, w.gangState())
-			}
-		})
-	}
-}
-
-// TestNoRequestForAGangScaledToZeroBehindTheCache: the waiting gang is
-// scaled to zero: its InferenceService stays, its Instance row and pending
-// pods are gone. With a current observation the domain policy plans
-// nothing for it; with the cache one observation behind it plans the move,
-// and nothing is written, since the lossless read finds no pod of the
-// Instance. The control keeps the gang's pods pending: the move is written.
-func TestNoRequestForAGangScaledToZeroBehindTheCache(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		scaled, stale bool
-	}{{"scaled to zero, current observation", true, false}, {"scaled to zero, cache behind", true, true}, {"pods pending, cache behind", false, true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			w := newDomainWorld(t)
-			c := w.cl.Client
-			if tc.stale {
-				w.observeThrough(transformedReader{Reader: frozenCache(t, c)})
-			}
-			if tc.scaled {
-				for _, runner := range []string{"leader", "worker"} {
-					var pod corev1.Pod
-					getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
-					if err := c.Delete(ctx, &pod); err != nil {
-						t.Fatal(err)
-					}
-				}
-				var ir v1beta1.InferenceReplica
-				getObject(t, c, "prod", "gang-engine", &ir)
-				ir.Spec.Replicas, ir.Status.InstanceStatuses, ir.Status.Replicas = ptr.To[int32](0), nil, 0
-				updateObject(t, c, &ir)
-			}
-			w.pass(testNow.Add(time.Second))
-			if written := len(requestsOn(t, c, "a")); written != map[bool]int{true: 0, false: 1}[tc.scaled] {
-				t.Fatalf("%d requests written, gang %q; want one only while the gang's pods wait", written, w.gangState())
-			}
-		})
 	}
 }
 
@@ -725,36 +750,127 @@ func TestTheSecondMoveOfAStepRereadsItsGang(t *testing.T) {
 	}
 }
 
-// TestAStalePlanAsksNothingForAGangThatDoesNotWait: the cache shows the gang
-// waiting while a lossless read shows its pods bound, gone, or all gated. The
-// domain policy plans the move on the cache, and nothing is written. The
-// control keeps the gang waiting.
+// TestAStalePlanAsksNothingForAGangThatDoesNotWait: when the cache still shows
+// the gang waiting while a lossless read shows it deleted, scaled to zero,
+// bound, missing its pods, or gated, the domain policy plans the move on the
+// stale cache and the dispatcher writes nothing. With a current observation of
+// a scaled-to-zero gang the policy plans nothing; when the gang still waits,
+// the move is journaled and written.
 func TestAStalePlanAsksNothingForAGangThatDoesNotWait(t *testing.T) {
-	for _, state := range []string{"waiting", "bound", "no pods", "all gated"} {
-		t.Run(state, func(t *testing.T) {
-			ctx := context.Background()
-			w := newDomainWorld(t)
-			c := w.cl.Client
-			w.observeThrough(transformedReader{Reader: frozenCache(t, c)})
-			for _, runner := range []string{"leader", "worker"} {
-				var pod corev1.Pod
-				getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
-				switch state {
-				case "no pods":
-					if err := c.Delete(ctx, &pod); err != nil {
-						t.Fatal(err)
-					}
-				case "bound":
+	deleteGangPods := func(t *testing.T, c client.Client) {
+		t.Helper()
+		for _, runner := range []string{"leader", "worker"} {
+			var pod corev1.Pod
+			getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
+			if err := c.Delete(context.Background(), &pod); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	scaleGangToZero := func(t *testing.T, c client.Client) {
+		t.Helper()
+		deleteGangPods(t, c)
+		var ir v1beta1.InferenceReplica
+		getObject(t, c, "prod", "gang-engine", &ir)
+		ir.Spec.Replicas, ir.Status.InstanceStatuses, ir.Status.Replicas = ptr.To[int32](0), nil, 0
+		updateObject(t, c, &ir)
+	}
+	for _, tc := range []struct {
+		name         string
+		stale        bool
+		mutate       func(*testing.T, client.Client)
+		wantGang     map[string]float64
+		wantEntries  int
+		wantRequests int
+	}{
+		{
+			name:         "waiting",
+			stale:        true,
+			wantGang:     map[string]float64{"Requested": 1},
+			wantEntries:  1,
+			wantRequests: 1,
+		},
+		{
+			name:  "deleted",
+			stale: true,
+			mutate: func(t *testing.T, c client.Client) {
+				deleteGangPods(t, c)
+				var gang v1beta1.InferenceService
+				getObject(t, c, "prod", "gang", &gang)
+				if err := c.Delete(context.Background(), &gang); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantGang: map[string]float64{"Requested": 1},
+		},
+		{
+			name:   "scaled to zero, current observation",
+			stale:  false,
+			mutate: scaleGangToZero,
+		},
+		{
+			name:     "scaled to zero, cache behind",
+			stale:    true,
+			mutate:   scaleGangToZero,
+			wantGang: map[string]float64{"Requested": 1},
+		},
+		{
+			name:  "bound",
+			stale: true,
+			mutate: func(t *testing.T, c client.Client) {
+				for _, runner := range []string{"leader", "worker"} {
+					var pod corev1.Pod
+					getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
 					pod.Spec.NodeName = "source"
 					updateObject(t, c, &pod)
-				case "all gated":
+				}
+			},
+			wantGang: map[string]float64{"Requested": 1},
+		},
+		{
+			name:     "no pods",
+			stale:    true,
+			mutate:   deleteGangPods,
+			wantGang: map[string]float64{"Requested": 1},
+		},
+		{
+			name:  "all gated",
+			stale: true,
+			mutate: func(t *testing.T, c client.Client) {
+				for _, runner := range []string{"leader", "worker"} {
+					var pod corev1.Pod
+					getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
 					pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "example.com/quota"}}
 					updateObject(t, c, &pod)
 				}
+			},
+			wantGang: map[string]float64{"Requested": 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newDomainWorld(t)
+			c := w.cl.Client
+			if tc.stale {
+				w.observeThrough(transformedReader{Reader: frozenCache(t, c)})
+			}
+			if tc.mutate != nil {
+				tc.mutate(t, c)
 			}
 			w.pass(testNow)
-			if want := map[bool]int{true: 1, false: 0}[state == "waiting"]; w.cl.patches != want {
-				t.Fatalf("%d writes, want %d", w.cl.patches, want)
+			w.requireGangStates(t, tc.wantGang)
+			entries := loadedJournal(t, c).Entries
+			if len(entries) != tc.wantEntries {
+				t.Fatalf("journal entries = %d (%+v), want %d", len(entries), entries, tc.wantEntries)
+			}
+			if w.cl.patches != tc.wantRequests {
+				t.Fatalf("patches = %d, want %d", w.cl.patches, tc.wantRequests)
+			}
+			reqs := requestsOn(t, c, "a")
+			if len(reqs) != tc.wantRequests {
+				t.Fatalf("stored requests = %v, want %d", reqs, tc.wantRequests)
+			}
+			if tc.wantRequests == 1 && !maps.Equal(reqs, map[string]string{entries[0].UUID: entries[0].Payload}) {
+				t.Fatalf("stored requests = %v, want payload for %s", reqs, entries[0].UUID)
 			}
 		})
 	}
@@ -805,7 +921,7 @@ func TestARetiredComponentsPinFreesItsReceiver(t *testing.T) {
 			w.pass(testNow.Add(31 * 24 * time.Hour))
 			w.pass(testNow.Add(31*24*time.Hour + time.Minute))
 			if _, pinned := w.loop.Arbiter.Ledger.PinnedRequests()[e.UUID]; pinned || len(requestsOn(t, c, "a")) != 1 {
-				t.Fatalf("decoder's pin kept=%t, requests on prod/a %v, gang %q; want the pin gone and the gang's move written", pinned, requestsOn(t, c, "a"), w.gangState())
+				t.Fatalf("decoder's pin kept=%t, requests on prod/a %v, gang %v; want the pin gone and the gang's move written", pinned, requestsOn(t, c, "a"), w.gangStates(t))
 			}
 		})
 	}
@@ -828,119 +944,79 @@ func (r hiddenPods) List(ctx context.Context, list client.ObjectList, opts ...cl
 	return nil
 }
 
-// completedMoveWorld is a world where the first gang's move of prod/a landed
-// in other-zone and completed, the gang bound, and other-zone is full with no
-// other zone free; the pod cache has not seen the replacement, so other-zone
-// looks free. A second gang waits for prod/b, which runs in late-zone. With
-// aux, prod/c runs on a node in no zone. It returns the completed entry and
-// its zone.
-func completedMoveWorld(t *testing.T, aux bool) (*domainWorld, dispatchEntry, string) {
+func assertNoRequestForB(t *testing.T, c client.Client) {
 	t.Helper()
+	if reqs := requestsOn(t, c, "b"); len(reqs) != 0 {
+		t.Fatalf("requests on prod/b = %v, want none while completed move holds the zone", reqs)
+	}
+	for _, e := range loadedJournal(t, c).Entries {
+		if e.Workload.Name == "b" {
+			t.Fatalf("unexpected journal entry for prod/b: %+v", e)
+		}
+	}
+}
+
+func assertRequestedBInto(t *testing.T, c client.Client, zone string) {
+	t.Helper()
+	entries := loadedJournal(t, c).Entries
+	i := slices.IndexFunc(entries, func(e dispatchEntry) bool { return e.Workload.Name == "b" })
+	if i < 0 {
+		t.Fatalf("journal = %+v, want prod/b requested into %s after pin expiry", entries, zone)
+	}
+	e := entries[i]
+	req, err := requestForEntry(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.RequiredTarget == nil || !slices.Equal(req.RequiredTarget.Values, []string{zone}) {
+		t.Fatalf("prod/b target = %+v, want [%s]", req.RequiredTarget, zone)
+	}
+	if reqs := requestsOn(t, c, "b"); !maps.Equal(reqs, map[string]string{e.UUID: e.Payload}) {
+		t.Fatalf("requests on prod/b = %v, want payload for %s", reqs, e.UUID)
+	}
+}
+
+// TestACompletedMoveKeepsItsZoneWhileThePodCacheLags: the first gang's move of
+// prod/a lands in other-zone and completes, the gang binds, and other-zone is
+// full while the pod cache has not seen the replacement. The domain policy
+// asks nothing for the second gang: the completed move keeps its pin for a
+// minute after Alfred read it completed, also across a restart, and not after.
+func TestACompletedMoveKeepsItsZoneWhileThePodCacheLags(t *testing.T) {
 	ctx := context.Background()
 	w := newDomainWorld(t)
 	c := w.cl.Client
-	addPinnedWorkload(t, c, "b")
-	if aux {
-		addPinnedWorkload(t, c, "c")
-		var node corev1.Node
-		getObject(t, c, "", "c-node", &node)
-		delete(node.Labels, "topology.kubernetes.io/zone")
-		updateObject(t, c, &node)
-	}
-	var node corev1.Node
-	getObject(t, c, "", "target", &node)
-	if err := c.Delete(ctx, &node); err != nil {
+	var target corev1.Node
+	getObject(t, c, "", "target", &target)
+	if err := c.Delete(ctx, &target); err != nil {
 		t.Fatal(err)
 	}
-	getObject(t, c, "", "b-node", &node)
-	node.Labels["topology.kubernetes.io/zone"] = "late-zone"
-	updateObject(t, c, &node)
-	node.ObjectMeta = metav1.ObjectMeta{Name: "b-spare", UID: "b-spare", Labels: map[string]string{"kubernetes.io/hostname": "b-spare", "topology.kubernetes.io/zone": "late-zone"}}
-	createObject(t, c, &node)
-	for _, name := range []string{"source", "source-2", "other"} {
-		getObject(t, c, "", name, &node)
-		node.Labels["example.com/pool"] = "main"
-		updateObject(t, c, &node)
-	}
-	var source corev1.Pod
-	getObject(t, c, "prod", "source-pod", &source)
-	source.Spec.NodeSelector = map[string]string{"example.com/pool": "main"}
-	updateObject(t, c, &source)
-	for _, runner := range []string{"leader", "worker"} {
-		var pod corev1.Pod
-		getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
-		pod.Spec.NodeSelector = map[string]string{"topology.kubernetes.io/zone": "source-zone"}
-		updateObject(t, c, &pod)
-	}
-	addGang(t, c, "late", func(pod *corev1.Pod) {
-		pod.Spec.NodeSelector = map[string]string{"topology.kubernetes.io/zone": "late-zone"}
-		pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "example.com/admission"}}
-	})
+	w.addLateGang(t, "source", "source-2", "other")
 
 	w.pass(testNow)
 	first, zone := w.requested(t)
 	if zone != "other-zone" {
 		t.Fatalf("first move into %s, want other-zone", zone)
 	}
-	completed := metav1.NewTime(testNow.Add(20 * time.Second))
-	w.setMigration(t, first.UUID, zone, v1beta1.MigrationPhaseCompleted, func(m *v1beta1.MigrationStatus) { m.SurgeInstance, m.CompletedAt = ptr.To[int32](1), &completed })
-	removeRequest(t, c, "a", first.UUID)
-	var ir v1beta1.InferenceReplica
-	getObject(t, c, "prod", "a-engine", &ir)
-	moved := ir.Status.InstanceStatuses[0]
-	moved.Index = 1
-	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{moved}
-	updateObject(t, c, &ir)
-	getObject(t, c, "prod", "source-pod", &source)
-	if err := c.Delete(ctx, &source); err != nil {
-		t.Fatal(err)
-	}
-	surge := source.DeepCopy()
-	surge.ObjectMeta = metav1.ObjectMeta{Namespace: "prod", Name: "a-surge", UID: "surge-uid", Labels: maps.Clone(source.Labels), OwnerReferences: source.OwnerReferences}
-	surge.Labels["ome.io/instance-index"] = "1"
-	surge.Spec.NodeName = "other"
-	createObject(t, c, surge)
-	for node, runner := range map[string]string{"source": "leader", "source-2": "worker"} {
-		var pod corev1.Pod
-		getObject(t, c, "prod", "gang-engine-0-"+runner, &pod)
-		pod.Spec.NodeName = node
-		pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}}}
-		updateObject(t, c, &pod)
-		getObject(t, c, "prod", "late-engine-0-"+runner, &pod)
-		pod.Spec.SchedulingGates = nil
-		updateObject(t, c, &pod)
-	}
+	w.completeMove(t, first, zone, "other", testNow.Add(20*time.Second))
+	w.bindGang(t, "gang", "source", "source-2")
+	w.ungateGang(t, "late")
 	w.observeThrough(transformedReader{Reader: hiddenPods{Reader: c, names: map[string]bool{"a-surge": true}}})
-	return w, first, zone
-}
-
-// TestACompletedMoveKeepsItsZoneWhileThePodCacheLags: in completedMoveWorld,
-// the domain policy asks nothing for the second gang: the completed move
-// keeps its pin for a minute after Alfred read it completed, also across a
-// restart, and not after.
-func TestACompletedMoveKeepsItsZoneWhileThePodCacheLags(t *testing.T) {
-	ctx := context.Background()
-	w, first, zone := completedMoveWorld(t, false)
-	c := w.cl.Client
 
 	w.pass(testNow.Add(25 * time.Second))
-	for _, e := range loadedJournal(t, c).Entries {
-		if req, err := requestForEntry(e); e.Workload.Name == "b" && (err != nil || req.RequiredTarget.Values[0] == zone) {
-			t.Fatalf("move of prod/b %+v into %s, which the completed move fills", e, zone)
-		}
+	assertNoRequestForB(t, c)
+
+	w.loop.Arbiter = &Arbiter{Ledger: NewLedger()}
+	w.pass(testNow.Add(time.Minute))
+	if _, pinned := w.loop.Arbiter.Ledger.PinnedRequests()[first.UUID]; !pinned {
+		t.Fatal("restarted leader lost completed move pin 35s after read")
 	}
-	pinned := func(at time.Duration) bool {
-		w.now = testNow.Add(at)
-		fresh := NewLedger()
-		if _, err := w.loop.Dispatcher.(*Dispatcher).LoadLedger(ctx, fresh); err != nil {
-			t.Fatal(err)
-		}
-		_, ok := fresh.PinnedRequests()[first.UUID]
-		return ok
+	assertNoRequestForB(t, c)
+
+	w.pass(testNow.Add(90 * time.Second))
+	if _, pinned := w.loop.Arbiter.Ledger.PinnedRequests()[first.UUID]; pinned {
+		t.Fatal("completed move still pinned 65s after read")
 	}
-	if !pinned(time.Minute) || pinned(90*time.Second) {
-		t.Fatalf("completed move pinned at a restart 35 s after it was read completed: %t, 65 s after: %t; want only the first", pinned(time.Minute), pinned(90*time.Second))
-	}
+	assertRequestedBInto(t, c, zone)
 }
 
 // TestAWaitingGangDoesNotHoldItsOwnMove: b-node reports an unhealthy GPU, so
@@ -982,18 +1058,38 @@ func TestAWaitingGangDoesNotHoldItsOwnMove(t *testing.T) {
 	}
 }
 
-// TestAPrunedCompletedMoveKeepsItsZone: in completedMoveWorld, Alfred first
-// reads the move completed 5 s, or two hours, after it ended. A second after
-// that, an unrelated domain move of prod/c is written, which prunes the old
-// completed entry from the journal. A new leader a second later still holds
-// the completed move's zone from its record, and asks nothing for the second
-// gang there.
+// TestAPrunedCompletedMoveKeepsItsZone: Alfred first reads a completed move 5 s,
+// or two hours, after it ended. A second after that, an unrelated domain move
+// of prod/c is written, which prunes the old completed entry from the journal.
+// A new leader a second later still holds the completed move's zone from its
+// record, and asks nothing for the second gang there until the pin expires.
 func TestAPrunedCompletedMoveKeepsItsZone(t *testing.T) {
 	for _, old := range []bool{false, true} {
 		t.Run(fmt.Sprintf("old completion=%t", old), func(t *testing.T) {
 			ctx := context.Background()
-			w, first, zone := completedMoveWorld(t, true)
+			w := newDomainWorld(t)
 			c := w.cl.Client
+			var target corev1.Node
+			getObject(t, c, "", "target", &target)
+			if err := c.Delete(ctx, &target); err != nil {
+				t.Fatal(err)
+			}
+			w.addLateGang(t, "source", "source-2", "other")
+			addPinnedWorkload(t, c, "c")
+			var cNode corev1.Node
+			getObject(t, c, "", "c-node", &cNode)
+			delete(cNode.Labels, "topology.kubernetes.io/zone")
+			updateObject(t, c, &cNode)
+
+			w.pass(testNow)
+			first, zone := w.requested(t)
+			if zone != "other-zone" {
+				t.Fatalf("first move into %s, want other-zone", zone)
+			}
+			w.completeMove(t, first, zone, "other", testNow.Add(20*time.Second))
+			w.bindGang(t, "gang", "source", "source-2")
+			w.ungateGang(t, "late")
+			w.observeThrough(transformedReader{Reader: hiddenPods{Reader: c, names: map[string]bool{"a-surge": true}}})
 			read := 25 * time.Second
 			if old {
 				read = 2 * time.Hour
@@ -1026,14 +1122,15 @@ func TestAPrunedCompletedMoveKeepsItsZone(t *testing.T) {
 			}
 			w.loop.Arbiter = &Arbiter{Ledger: NewLedger()}
 			w.pass(testNow.Add(read + 2*time.Second))
-			for _, e := range loadedJournal(t, c).Entries {
-				if req, err := requestForEntry(e); e.Workload.Name == "b" && (err != nil || req.RequiredTarget.Values[0] == zone) {
-					t.Fatalf("move of prod/b %+v into %s, which the completed move fills", e, zone)
-				}
-			}
+			assertNoRequestForB(t, c)
 			if _, pinned := w.loop.Arbiter.Ledger.PinnedRequests()[first.UUID]; !pinned {
 				t.Fatal("the new leader holds no pin for the completed move")
 			}
+			w.pass(testNow.Add(read + completedPinSettle + time.Second))
+			if _, pinned := w.loop.Arbiter.Ledger.PinnedRequests()[first.UUID]; pinned {
+				t.Fatal("completed move pin survived past completedPinSettle")
+			}
+			assertRequestedBInto(t, c, zone)
 		})
 	}
 }
@@ -1065,7 +1162,7 @@ func TestARetryIsPlannedWithoutItsOwnClaim(t *testing.T) {
 			w.loop.Arbiter.Ledger = NewLedger()
 			w.pass(testNow.Add(time.Minute))
 			if requestsOn(t, w.cl.Client, "a")[first.UUID] == "" {
-				t.Fatalf("after the retry: gang %s, journal %+v; want the same request written", w.gangState(), onlyJournalEntry(t, w.cl.Client))
+				t.Fatalf("after the retry: gang %v, journal %+v; want the same request written", w.gangStates(t), onlyJournalEntry(t, w.cl.Client))
 			}
 		})
 	}

@@ -50,28 +50,27 @@ func TestARequestThatNeverRanLeavesNoCooldown(t *testing.T) {
 func TestADomainMoveLeavesAnEvacuationNoCooldown(t *testing.T) {
 	for _, reason := range []string{policy.ReasonNodeUnhealthy, policy.ReasonNodeMaintenance, policy.ReasonDomainFragmentation} {
 		t.Run(reason, func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t)
-			now := testNow
-			d.Now = func() time.Time { return now }
-			clockedPass(t, d, cfg, a, &now, 0, moves[0])
-			id := onlyJournalEntry(t, cl.Client).UUID
-			recordStatus(t, cl.Client, id, v1beta1.MigrationPhaseCompleted, testNow.Add(time.Minute))
-			removeRequest(t, cl.Client, "a", id)
-			clockedPass(t, d, cfg, a, &now, 2*time.Minute)
-			saveJournalEntries(t, cl.Client, unresolvedMove(t, "prod/x1", "source", policy.ReasonDomainFragmentation))
-			next := moves[0]
+			f := newDomainCase(t)
+			f.runPlanAt(t, 0, f.moves[0])
+			id := onlyJournalEntry(t, f.cl.Client).UUID
+			recordStatus(t, f.cl.Client, id, v1beta1.MigrationPhaseCompleted, testNow.Add(time.Minute))
+			removeRequest(t, f.cl.Client, "a", id)
+			f.runPlanAt(t, 2*time.Minute)
+			saveJournalEntries(t, f.cl.Client, unresolvedMove(t, "prod/x1", "source", policy.ReasonDomainFragmentation))
+			next := f.moves[0]
 			if reason != policy.ReasonDomainFragmentation {
-				next = evacuations(d, moves)[0]
-				next.Reason = reason
+				f.d.Simulator = feasibleSimulator(nil)
+				next = evacuationOf(f.moves[0], reason)
 			}
-			got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 4*time.Minute, next), "prod/a")
+			got := decisionFor(t, f.runPlanAt(t, 4*time.Minute, next), "prod/a")
 			if reason == policy.ReasonDomainFragmentation {
-				if got.DispatchStatus == "submitted" {
-					t.Fatalf("domain move four minutes after the last: %+v, want it withheld by the cooldown", got)
+				requireRejected(t, got, RejectCooldown)
+				if f.cl.patches != 1 {
+					t.Fatalf("patches = %d, want 1", f.cl.patches)
 				}
 				return
 			}
-			if got.DispatchStatus != "submitted" {
+			if got.DispatchStatus != dispatchSubmitted {
 				t.Fatalf("%s evacuation after domain moves of its workload and node: %+v, want submitted", reason, got)
 			}
 		})

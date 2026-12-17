@@ -24,6 +24,32 @@ func domainHistory(t *testing.T, n int, succeeded bool, newest time.Time) []disp
 	return entries
 }
 
+func assertJournalSurvivors(t *testing.T, entries, history []dispatchEntry, evicted, added string) {
+	t.Helper()
+	kept := map[string]bool{}
+	for _, e := range entries {
+		kept[e.UUID] = true
+	}
+	wantLen := len(history)
+	if evicted != "" {
+		wantLen--
+	}
+	if added != "" {
+		wantLen++
+	}
+	if len(entries) != wantLen || len(kept) != wantLen {
+		t.Fatalf("journal size = %d (unique %d), want %d", len(entries), len(kept), wantLen)
+	}
+	if added != "" && !kept[added] {
+		t.Errorf("added entry %s missing from journal", added)
+	}
+	for _, e := range history {
+		if want := e.UUID != evicted; kept[e.UUID] != want {
+			t.Errorf("kept %s = %t, want %t", e.UUID, kept[e.UUID], want)
+		}
+	}
+}
+
 // TestFinishedDomainMovesNeverWithholdAnEvacuation: a workload's day-long
 // cooldown override keeps every finished move in the journal, and domain
 // moves at their hourly cap filled all of it. A health evacuation is still
@@ -40,11 +66,21 @@ func TestFinishedDomainMovesNeverWithholdAnEvacuation(t *testing.T) {
 			if err := cl.Client.Create(context.Background(), other); err != nil {
 				t.Fatal(err)
 			}
-			saveJournalEntries(t, cl.Client, domainHistory(t, dispatchMaxEntries, true, testNow.Add(-61*time.Minute))...)
+			history := domainHistory(t, dispatchMaxEntries, true, testNow.Add(-61*time.Minute))
+			saveJournalEntries(t, cl.Client, history...)
 			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
-			if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" {
+			got := decisionFor(t, decisions, "prod/a")
+			if got.DispatchStatus != dispatchSubmitted || got.RequestUUID == "" {
 				t.Fatalf("health evacuation with a journal full of finished domain moves: %+v, want submitted", got)
 			}
+			entries := loadedJournal(t, cl.Client).Entries
+			if override == "" {
+				if len(entries) != 1 || entries[0].UUID != got.RequestUUID {
+					t.Fatalf("entries = %+v, want only %s after pruning", entries, got.RequestUUID)
+				}
+				return
+			}
+			assertJournalSurvivors(t, entries, history, history[len(history)-1].UUID, got.RequestUUID)
 		})
 	}
 }
@@ -57,25 +93,30 @@ func TestFinishedDomainMovesNeverWithholdAnEvacuation(t *testing.T) {
 func TestTheDomainLaneKeepsToItsShareOfTheJournal(t *testing.T) {
 	for _, succeeded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("succeeded=%t", succeeded), func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
+			f := newDomainCase(t, "b")
 			// A long node cooldown keeps the history past the failure backoff.
-			cfg.PerNodeCooldownMinutes = 480
-			saveJournalEntries(t, cl.Client, domainHistory(t, dispatchDomainEntriesMax, succeeded, testNow.Add(-6*time.Minute))...)
-			now := testNow
-			d.Now = func() time.Time { return now }
-			got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 0, moves[0]), "prod/a")
-			if !succeeded && (got.DispatchReason != "DomainJournalFull" || cl.patches != 0) {
-				t.Fatalf("domain move beside a full share of holding failures: %+v patches=%d, want withheld DomainJournalFull", got, cl.patches)
+			f.cfg.PerNodeCooldownMinutes = 480
+			history := domainHistory(t, dispatchDomainEntriesMax, succeeded, testNow.Add(-6*time.Minute))
+			saveJournalEntries(t, f.cl.Client, history...)
+			got := decisionFor(t, f.runPlanAt(t, 0, f.moves[0]), "prod/a")
+			if !succeeded {
+				if got.DispatchReason != "DomainJournalFull" || f.cl.patches != 0 {
+					t.Fatalf("domain move beside a full share of holding failures: %+v patches=%d, want withheld DomainJournalFull", got, f.cl.patches)
+				}
+				assertJournalSurvivors(t, loadedJournal(t, f.cl.Client).Entries, history, "", "")
+				f.d.Simulator = feasibleSimulator(nil)
+				evacuation := evacuationOf(f.moves[1], policy.ReasonNodeMaintenance)
+				evac := decisionFor(t, f.runPlanAt(t, 0, evacuation), "prod/b")
+				if evac.DispatchStatus != dispatchSubmitted || evac.RequestUUID == "" {
+					t.Fatalf("evacuation beside the domain lane's full share: %+v, want submitted", evac)
+				}
+				assertJournalSurvivors(t, loadedJournal(t, f.cl.Client).Entries, history, "", evac.RequestUUID)
+				return
 			}
-			if succeeded && got.DispatchStatus != "submitted" {
+			if got.DispatchStatus != dispatchSubmitted || got.RequestUUID == "" {
 				t.Fatalf("domain move beside finished domain moves: %+v, want submitted", got)
 			}
-			if !succeeded {
-				evacuation := evacuations(d, moves)[1]
-				if got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 0, evacuation), "prod/b"); got.DispatchStatus != "submitted" {
-					t.Fatalf("evacuation beside the domain lane's full share: %+v, want submitted", got)
-				}
-			}
+			assertJournalSurvivors(t, loadedJournal(t, f.cl.Client).Entries, history, history[dispatchDomainEntriesMax-1].UUID, got.RequestUUID)
 		})
 	}
 }
@@ -94,7 +135,9 @@ func TestAnEvacuationEvictsDomainFailuresWhenTheJournalIsFull(t *testing.T) {
 	}
 	saveJournalEntries(t, cl.Client, history...)
 	_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
-	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" {
+	got := decisionFor(t, decisions, "prod/a")
+	if got.DispatchStatus != dispatchSubmitted || got.RequestUUID == "" {
 		t.Fatalf("health evacuation with a full journal: %+v, want submitted", got)
 	}
+	assertJournalSurvivors(t, loadedJournal(t, cl.Client).Entries, history, history[dispatchDomainEntriesMax-1].UUID, got.RequestUUID)
 }

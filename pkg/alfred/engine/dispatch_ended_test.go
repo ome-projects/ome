@@ -24,55 +24,70 @@ func TestAnAcknowledgedRequestEndsOnlyWhenNothingCanRunIt(t *testing.T) {
 	for _, domain := range []bool{false, true} {
 		for _, state := range []string{"still recorded", "status row gone", "owner and replica gone"} {
 			t.Run(fmt.Sprintf("domain=%t/%s", domain, state), func(t *testing.T) {
-				d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
+				f := newDomainCase(t, "b")
+				moves := f.moves
 				if !domain {
-					moves = evacuations(d, moves)
+					f.d.Simulator = feasibleSimulator(nil)
+					moves = evacuationsOf(f.moves, policy.ReasonNodeMaintenance)
 				}
-				cfg.Policies.DomainDefragmentation.MaxInFlight = 1
-				now := testNow
-				d.Now = func() time.Time { return now }
-				clockedPass(t, d, cfg, a, &now, 0, moves[0])
-				first := onlyJournalEntry(t, cl.Client)
-				recordStatus(t, cl.Client, first.UUID, v1beta1.MigrationPhaseAccepted, now)
-				removeRequest(t, cl.Client, "a", first.UUID)
-				clockedPass(t, d, cfg, a, &now, time.Minute)
+				f.cfg.Policies.DomainDefragmentation.MaxInFlight = 1
+				f.runPlanAt(t, 0, moves[0])
+				first := onlyJournalEntry(t, f.cl.Client)
+				recordStatus(t, f.cl.Client, first.UUID, v1beta1.MigrationPhaseAccepted, f.now)
+				removeRequest(t, f.cl.Client, "a", first.UUID)
+				f.runPlanAt(t, time.Minute)
 				ctx := context.Background()
 				var ir v1beta1.InferenceReplica
-				if err := cl.Client.Get(ctx, client.ObjectKey{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
+				if err := f.cl.Client.Get(ctx, client.ObjectKey{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
 					t.Fatal(err)
 				}
 				switch state {
 				case "status row gone":
 					ir.Status.Migrations = nil
-					if err := cl.Client.Update(ctx, &ir); err != nil {
+					if err := f.cl.Client.Update(ctx, &ir); err != nil {
 						t.Fatal(err)
 					}
 				case "owner and replica gone":
 					owner := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a"}}
 					for _, o := range []client.Object{&ir, owner} {
-						if err := cl.Client.Delete(ctx, o); err != nil {
+						if err := f.cl.Client.Delete(ctx, o); err != nil {
 							t.Fatal(err)
 						}
 					}
 				}
 
-				a = &Arbiter{Ledger: NewLedger()}
-				clockedPass(t, d, cfg, a, &now, 30*24*time.Hour)
-				e := onlyJournalEntry(t, cl.Client)
-				backoff, held := loadedJournal(t, cl.Client).BackoffUntil, a.Ledger.RecentMoveFailed(e.Workload, e.WorkloadUID, now)
-				got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 31*24*time.Hour, moves[1]), "prod/b")
+				f.leader = &Arbiter{Ledger: NewLedger()}
+				f.runPlanAt(t, 30*24*time.Hour)
+				e := onlyJournalEntry(t, f.cl.Client)
+				backoff, held := loadedJournal(t, f.cl.Client).BackoffUntil, f.leader.Ledger.RecentMoveFailed(e.Workload, e.WorkloadUID, f.now)
+				got := decisionFor(t, f.runPlanAt(t, 31*24*time.Hour, moves[1]), "prod/b")
 				if state == "still recorded" {
-					if e.Phase != dispatchStalled || got.DispatchStatus == "submitted" {
-						t.Fatalf("entry %+v, next move %+v; want the entry stalled and holding its slot", e, got)
+					if e.Phase != dispatchStalled || e.Reason != "ConsumerDeadlineExceeded" {
+						t.Fatalf("entry = %+v, want stalled ConsumerDeadlineExceeded", e)
+					}
+					if domain {
+						requireRejectedOrWithheld(t, got, RejectInFlightCap)
+					} else {
+						requireWithheld(t, got, "UnresolvedRequest")
+					}
+					if f.cl.patches != 1 {
+						t.Fatalf("patches = %d, want 1", f.cl.patches)
 					}
 					return
 				}
 				reason := map[string]string{"status row gone": reasonMigrationOutcomeUnknown, "owner and replica gone": reasonRequestOwnerGone}[state]
-				if e.Phase != dispatchFailed || e.Reason != reason || got.DispatchStatus != "submitted" {
-					t.Fatalf("entry %+v, next move %+v; want the entry ended %s and the next move submitted", e, got, reason)
+				if e.Phase != dispatchFailed || e.Reason != reason {
+					t.Fatalf("entry = %+v, want failed %s", e, reason)
 				}
-				if len(a.Ledger.outcomes) != 0 || len(a.Ledger.domainBreaker.outcomes) != 0 || backoff != nil || held {
-					t.Fatalf("outcomes %v / %v, backoff %v; want nothing counted or held off", a.Ledger.outcomes, a.Ledger.domainBreaker.outcomes, backoff)
+				if got.DispatchStatus != dispatchSubmitted {
+					t.Fatalf("next move = %+v, want submitted", got)
+				}
+				assertBreakerOutcomes(t, f.leader.Ledger, nil, nil)
+				if backoff != nil {
+					t.Errorf("backoff = %v, want nil", backoff)
+				}
+				if held {
+					t.Errorf("workload held off after %s", reason)
 				}
 			})
 		}
@@ -88,24 +103,23 @@ func TestAStatusTimeWithinTheClockSkewResolves(t *testing.T) {
 		want   string
 	}{{2 * time.Second, dispatchCompleted}, {2 * time.Minute, dispatchStalled}} {
 		t.Run(tc.behind.String(), func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-			now := testNow
-			d.Now = func() time.Time { return now }
-			clockedPass(t, d, cfg, a, &now, 0, moves[0])
-			id := onlyJournalEntry(t, cl.Client).UUID
+			f := newDomainCase(t, "b")
+			f.runPlanAt(t, 0, f.moves[0])
+			id := onlyJournalEntry(t, f.cl.Client).UUID
 			var ir v1beta1.InferenceReplica
-			if err := cl.Client.Get(context.Background(), client.ObjectKey{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
+			if err := f.cl.Client.Get(context.Background(), client.ObjectKey{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
 				t.Fatal(err)
 			}
 			done := metav1.NewTime(testNow.Add(time.Minute))
 			ir.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: id, Trigger: v1beta1.MigrationTriggerManual, FromNode: "source",
 				Phase: v1beta1.MigrationPhaseCompleted, StartedAt: metav1.NewTime(testNow.Add(-tc.behind)), Deadline: metav1.NewTime(testNow.Add(time.Hour)), CompletedAt: &done}}
-			if err := cl.Client.Update(context.Background(), &ir); err != nil {
+			if err := f.cl.Client.Update(context.Background(), &ir); err != nil {
 				t.Fatal(err)
 			}
-			removeRequest(t, cl.Client, "a", id)
-			clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, 24*time.Hour)
-			if e := onlyJournalEntry(t, cl.Client); e.Phase != tc.want {
+			removeRequest(t, f.cl.Client, "a", id)
+			f.leader = &Arbiter{Ledger: NewLedger()}
+			f.runPlanAt(t, 24*time.Hour)
+			if e := onlyJournalEntry(t, f.cl.Client); e.Phase != tc.want {
 				t.Fatalf("entry = %+v, want %s", e, tc.want)
 			}
 		})

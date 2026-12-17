@@ -5,12 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -26,15 +26,7 @@ import (
 // yet, as a domain move's replacement is until it binds.
 func addPendingGroup(t *testing.T, cl client.Client, name string) {
 	t.Helper()
-	for i := range 2 {
-		createObject(t, cl, &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "replacements", Name: fmt.Sprintf("%s-%d", name, i), Labels: map[string]string{"scheduling.x-k8s.io/pod-group": name}},
-			Spec: corev1.PodSpec{SchedulerName: "ome-scheduler", Containers: []corev1.Container{{Name: "model", Image: "example.invalid/model:v1",
-				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")}}}}},
-			Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{
-				{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}},
-		})
-	}
+	addPendingPodGroup(t, cl, "replacements", name, 2)
 }
 
 func removePendingGroup(t *testing.T, cl client.Client, name string) {
@@ -62,120 +54,153 @@ func setReplacementPhase(t *testing.T, cl client.Client, name string, e dispatch
 	removeRequest(t, cl, name, e.UUID)
 }
 
-// TestDomainMovesYieldOnlyToAReplacementTheyStarted: a pod group is pending,
-// so the simulation of an evacuation of prod/a refuses. A domain move of
-// prod/b then waits EvacuationWaiting only while a domain move of Alfred's
-// (prod/c's, written earlier) may still have an unbound replacement: written
-// and not yet acknowledged, or acknowledged before SurgeReady; so does a
-// domain request journaled and not stored yet, whether or not its write was
-// attempted. With no such replacement the
-// pending group is the waiting gang or another's, and the domain move is
-// written, as it is with no evacuation, with an evacuation refused for
-// another reason, or with an optional fragmentation candidate refused for a
-// pending group. A stalled request holds nothing when no status of its
-// migration is shown: its status is gone, or only its annotation is there,
-// which no replacement stands behind.
+// TestDomainMovesYieldOnlyToAReplacementTheyStarted checks that a domain move
+// is withheld EvacuationWaiting only when an evacuation is refused for a
+// pending pod group and Alfred has an earlier domain move whose replacement may
+// still be unbound.
 func TestDomainMovesYieldOnlyToAReplacementTheyStarted(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// earlier is the state of prod/c's domain move: "", "written",
-		// "accepted", "bound", "draining", "ended" or "lost", accepted with
-		// its status gone since.
-		earlier, candidate string
-		waits, retry       bool
-		// attempted is set for a retry whose write was attempted and did
-		// not apply.
-		attempted bool
+		name       string
+		hasEarlier bool
+		phase      v1beta1.MigrationPhase
+		dropStatus bool
+		candidate  string
+		waits      bool
 		// at is when the pass under test runs: a minute in, unless set.
 		at time.Duration
 	}{
 		{name: "the gang's group alone", candidate: "evacuation"},
-		{name: "a move written, not acknowledged", earlier: "written", candidate: "evacuation", waits: true},
-		{name: "a move never acknowledged, past its timeout", earlier: "written", candidate: "evacuation", at: 3 * time.Minute},
-		{name: "a move accepted, replacement unbound", earlier: "accepted", candidate: "evacuation", waits: true},
-		{name: "a move whose replacement bound", earlier: "bound", candidate: "evacuation"},
-		{name: "a move that drains its source", earlier: "draining", candidate: "evacuation"},
-		{name: "a move that ended", earlier: "ended", candidate: "evacuation"},
-		{name: "a move whose status is gone", earlier: "lost", candidate: "evacuation"},
-		{name: "an unwritten retry", earlier: "accepted", candidate: "evacuation", waits: true, retry: true},
-		{name: "a retry whose write did not apply", earlier: "accepted", candidate: "evacuation", waits: true, retry: true, attempted: true},
-		{name: "such a retry beside a bound replacement", earlier: "bound", candidate: "evacuation", retry: true, attempted: true},
-		{name: "no evacuation", earlier: "accepted"},
-		{name: "an evacuation refused otherwise", earlier: "accepted", candidate: "unsupported evacuation"},
-		{name: "an optional fragmentation candidate", earlier: "accepted", candidate: "fragmentation"},
+		{name: "a move written, not acknowledged", hasEarlier: true, candidate: "evacuation", waits: true},
+		{name: "a move never acknowledged, past its timeout", hasEarlier: true, candidate: "evacuation", at: 3 * time.Minute},
+		{name: "a move accepted, replacement unbound", hasEarlier: true, phase: v1beta1.MigrationPhaseSurgePending, candidate: "evacuation", waits: true},
+		{name: "a move whose replacement bound", hasEarlier: true, phase: v1beta1.MigrationPhaseSurgeReady, candidate: "evacuation"},
+		{name: "a move that drains its source", hasEarlier: true, phase: v1beta1.MigrationPhaseDraining, candidate: "evacuation"},
+		{name: "a move that ended", hasEarlier: true, phase: v1beta1.MigrationPhaseCompleted, candidate: "evacuation"},
+		{name: "a move whose status is gone", hasEarlier: true, phase: v1beta1.MigrationPhaseSurgePending, dropStatus: true, candidate: "evacuation"},
+		{name: "no evacuation", hasEarlier: true, phase: v1beta1.MigrationPhaseSurgePending},
+		{name: "an evacuation refused otherwise", hasEarlier: true, phase: v1beta1.MigrationPhaseSurgePending, candidate: "unsupported evacuation"},
+		{name: "an optional fragmentation candidate", hasEarlier: true, phase: v1beta1.MigrationPhaseSurgePending, candidate: "fragmentation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b", "c")
-			evacuation := evacuations(d, moves)[0]
-			now := testNow
-			d.Now = func() time.Time { return now }
-			if tc.earlier != "" {
-				clockedPass(t, d, cfg, a, &now, 0, moves[2])
-				e := onlyJournalEntry(t, cl.Client)
-				switch tc.earlier {
-				case "accepted", "lost":
-					setReplacementPhase(t, cl.Client, "c", e, v1beta1.MigrationPhaseSurgePending, now)
-				case "bound":
-					setReplacementPhase(t, cl.Client, "c", e, v1beta1.MigrationPhaseSurgeReady, now)
-				case "draining":
-					setReplacementPhase(t, cl.Client, "c", e, v1beta1.MigrationPhaseDraining, now)
-				case "ended":
-					setReplacementPhase(t, cl.Client, "c", e, v1beta1.MigrationPhaseCompleted, now)
+			f := newDomainCase(t, "b", "c")
+			f.d.Simulator = feasibleSimulator(nil)
+			evacuation := evacuationOf(f.moves[0], policy.ReasonNodeMaintenance)
+			if tc.hasEarlier {
+				f.runPlanAt(t, 0, f.moves[2])
+				e := onlyJournalEntry(t, f.cl.Client)
+				if tc.phase != "" {
+					setReplacementPhase(t, f.cl.Client, "c", e, tc.phase, f.now)
 				}
-				clockedPass(t, d, cfg, a, &now, 10*time.Second)
-				if tc.earlier == "lost" {
+				f.runPlanAt(t, 10*time.Second)
+				if tc.dropStatus {
 					var ir v1beta1.InferenceReplica
-					getObject(t, cl.Client, "prod", "c-engine", &ir)
+					getObject(t, f.cl.Client, "prod", "c-engine", &ir)
 					ir.Status.Migrations = nil
-					updateObject(t, cl.Client, &ir)
+					updateObject(t, f.cl.Client, &ir)
 				}
-			}
-			if tc.retry {
-				if tc.attempted {
-					cl.failBeforeApply = true
-				} else {
-					cl.failJournalAt = cl.journalWrites + 2
-				}
-				clockedPass(t, d, cfg, a, &now, 20*time.Second, moves[1])
-				cl.failJournalAt, cl.failBeforeApply = 0, false
 			}
 			switch tc.candidate {
 			case "unsupported evacuation":
 				var ir v1beta1.InferenceReplica
-				getObject(t, cl.Client, "prod", "a-engine", &ir)
+				getObject(t, f.cl.Client, "prod", "a-engine", &ir)
 				ir.Spec.Runners[0].Template.Spec.NodeName = "source"
-				updateObject(t, cl.Client, &ir)
+				updateObject(t, f.cl.Client, &ir)
 			case "fragmentation":
 				evacuation.Policy, evacuation.Reason = "defragmentation", policy.ReasonFragmentation
 			}
-			addPendingGroup(t, cl.Client, "pending")
-			candidates := []policy.Candidate{evacuation, moves[1]}
+			addPendingGroup(t, f.cl.Client, "pending")
+			candidates := []policy.Candidate{evacuation, f.moves[1]}
 			if tc.candidate == "" {
-				candidates = moves[1:2]
+				candidates = f.moves[1:2]
 			}
-			patches := cl.patches
-			decisions := clockedPass(t, d, cfg, a, &now, cmp.Or(tc.at, time.Minute), candidates...)
+			patches := f.cl.patches
+			decisions := f.runPlanAt(t, cmp.Or(tc.at, time.Minute), candidates...)
 			got := decisionFor(t, decisions, "prod/b")
 			if tc.candidate != "" {
-				want := map[string]string{"unsupported evacuation": "SourceUnsupported"}[tc.candidate]
-				if want == "" {
-					want = "PendingPodGroup"
+				want := reasonPendingPodGroup
+				if tc.candidate == "unsupported evacuation" {
+					want = "SourceUnsupported"
 				}
 				if held := decisionFor(t, decisions, "prod/a"); held.DispatchReason != want {
 					t.Fatalf("candidate of prod/a: %+v, want withheld %s", held, want)
 				}
 			}
 			if tc.waits {
-				if got.DispatchReason != "EvacuationWaiting" || cl.patches != patches {
-					t.Fatalf("domain move %+v, %d writes; want it withheld EvacuationWaiting and nothing written", got, cl.patches-patches)
+				if got.DispatchReason != reasonEvacuationWaiting || f.cl.patches != patches {
+					t.Fatalf("domain move %+v, %d writes; want it withheld %s and nothing written", got, f.cl.patches-patches, reasonEvacuationWaiting)
 				}
 				return
 			}
-			if got.DispatchStatus != "submitted" {
+			if got.DispatchStatus != dispatchSubmitted {
 				t.Fatalf("domain move %+v, want submitted", got)
 			}
-			if stalls := tc.earlier == "lost" || tc.at != 0; stalls && loadedJournal(t, cl.Client).Entries[0].Phase != dispatchStalled {
-				t.Fatalf("prod/c's entry %+v, want it stalled", loadedJournal(t, cl.Client).Entries[0])
+			if stalls := tc.dropStatus || tc.at != 0; stalls && loadedJournal(t, f.cl.Client).Entries[0].Phase != dispatchStalled {
+				t.Fatalf("prod/c's entry %+v, want it stalled", loadedJournal(t, f.cl.Client).Entries[0])
+			}
+		})
+	}
+}
+
+func TestRetriedDomainMovesYieldToUnboundReplacements(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		phase     v1beta1.MigrationPhase
+		attempted bool
+		waits     bool
+	}{
+		{name: "an unwritten retry", phase: v1beta1.MigrationPhaseSurgePending, waits: true},
+		{name: "a retry whose write did not apply", phase: v1beta1.MigrationPhaseSurgePending, attempted: true, waits: true},
+		{name: "such a retry beside a bound replacement", phase: v1beta1.MigrationPhaseSurgeReady, attempted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDomainCase(t, "b", "c")
+			f.d.Simulator = feasibleSimulator(nil)
+			evacuation := evacuationOf(f.moves[0], policy.ReasonNodeMaintenance)
+			f.runPlanAt(t, 0, f.moves[2])
+			setReplacementPhase(t, f.cl.Client, "c", onlyJournalEntry(t, f.cl.Client), tc.phase, f.now)
+			f.runPlanAt(t, 10*time.Second)
+
+			if tc.attempted {
+				f.cl.failBeforeApply = true
+			} else {
+				f.cl.failAttemptWrite()
+			}
+			attempt := f.runPlanAt(t, 20*time.Second, f.moves[1])
+			f.cl.clearFaults()
+			id := decisionFor(t, attempt, "prod/b").RequestUUID
+			prepared := journalEntry(t, f.cl.Client, id)
+			if prepared.Phase != dispatchPrepared {
+				t.Fatalf("prepared entry %q = %+v, want prepared", id, prepared)
+			}
+			if attempted := prepared.LastAttempt != nil; attempted != tc.attempted {
+				t.Fatalf("attempted = %t, want %t", attempted, tc.attempted)
+			}
+			if reqs := requestsOn(t, f.cl.Client, "b"); len(reqs) != 0 {
+				t.Fatalf("requests on prod/b before retry = %v, want none", reqs)
+			}
+
+			addPendingGroup(t, f.cl.Client, "pending")
+			patches := f.cl.patches
+			decisions := f.runPlanAt(t, time.Minute, evacuation, f.moves[1])
+			if held := decisionFor(t, decisions, "prod/a"); held.DispatchReason != reasonPendingPodGroup {
+				t.Fatalf("evacuation of prod/a = %+v, want %s", held, reasonPendingPodGroup)
+			}
+			got := decisionFor(t, decisions, "prod/b")
+			if got.RequestUUID != id {
+				t.Fatalf("retry UUID = %q, want %q", got.RequestUUID, id)
+			}
+			if tc.waits {
+				if got.DispatchStatus != "withheld" || got.DispatchReason != reasonEvacuationWaiting || f.cl.patches != patches {
+					t.Fatalf("retried move = %+v, writes = %d, want withheld %s and no write", got, f.cl.patches-patches, reasonEvacuationWaiting)
+				}
+				return
+			}
+			if got.DispatchStatus != dispatchSubmitted {
+				t.Fatalf("retried move = %+v, want submitted", got)
+			}
+			want := map[string]string{prepared.UUID: prepared.Payload}
+			if reqs := requestsOn(t, f.cl.Client, "b"); !maps.Equal(reqs, want) {
+				t.Fatalf("requests on prod/b = %v, want %v", reqs, want)
 			}
 		})
 	}
@@ -189,28 +214,27 @@ func TestDomainMovesYieldOnlyToAReplacementTheyStarted(t *testing.T) {
 // one placement timeout of the first pass that withheld it.
 func TestAnEvacuationHeldByPendingGroupsGetsThrough(t *testing.T) {
 	names := []string{"b", "c", "d", "e", "f", "g", "h"}
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, names...)
-	cfg.Policies.DomainDefragmentation.MaxInFlight, cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 50, 60
-	evacuation := evacuations(d, moves)[0]
-	now := testNow
-	d.Now = func() time.Time { return now }
-	clockedPass(t, d, cfg, a, &now, 0, moves[1])
-	first := onlyJournalEntry(t, cl.Client)
-	setReplacementPhase(t, cl.Client, "b", first, v1beta1.MigrationPhaseSurgePending, now)
-	addPendingGroup(t, cl.Client, "replacement-b")
+	f := newDomainCase(t, names...)
+	f.cfg.Policies.DomainDefragmentation.MaxInFlight, f.cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 50, 60
+	f.d.Simulator = feasibleSimulator(nil)
+	evacuation := evacuationOf(f.moves[0], policy.ReasonNodeMaintenance)
+	f.runPlanAt(t, 0, f.moves[1])
+	first := onlyJournalEntry(t, f.cl.Client)
+	setReplacementPhase(t, f.cl.Client, "b", first, v1beta1.MigrationPhaseSurgePending, f.now)
+	addPendingGroup(t, f.cl.Client, "replacement-b")
 	var heldAt time.Duration = -1
 	for at, next := time.Minute, 2; at <= 12*time.Minute; at, next = at+time.Minute, next+1 {
 		if at >= 285*time.Second && first.UUID != "" {
-			removePendingGroup(t, cl.Client, "replacement-b")
-			setReplacementPhase(t, cl.Client, "b", first, v1beta1.MigrationPhaseCompleted, testNow.Add(285*time.Second))
+			removePendingGroup(t, f.cl.Client, "replacement-b")
+			setReplacementPhase(t, f.cl.Client, "b", first, v1beta1.MigrationPhaseCompleted, testNow.Add(285*time.Second))
 			first.UUID = ""
 		}
-		decisions := clockedPass(t, d, cfg, a, &now, at, evacuation, moves[next%len(moves)])
+		decisions := f.runPlanAt(t, at, evacuation, f.moves[next%len(f.moves)])
 		got := decisionFor(t, decisions, "prod/a")
 		if got.DispatchStatus == "submitted" {
-			j := loadedJournal(t, cl.Client)
+			j := loadedJournal(t, f.cl.Client)
 			while := slices.ContainsFunc(j.Entries, func(e dispatchEntry) bool {
-				return j.domain(e) && e.Workload.Name != "b" && e.CreatedAt.Before(now)
+				return j.domain(e) && e.Workload.Name != "b" && e.CreatedAt.Before(f.now)
 			})
 			if heldAt < 0 || at-heldAt > 300*time.Second || while {
 				t.Fatalf("evacuation submitted at %v, first withheld at %v, domain moves written while it waited %t; want it within 300 s and none", at, heldAt, while)
@@ -233,16 +257,15 @@ func TestAnEvacuationHeldByPendingGroupsGetsThrough(t *testing.T) {
 func TestDomainMovesYieldToAReplacementWhoseReadFails(t *testing.T) {
 	for _, failRead := range []bool{false, true} {
 		t.Run(fmt.Sprintf("read fails=%t", failRead), func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b", "c")
-			now := testNow
-			d.Now = func() time.Time { return now }
-			evacuation := evacuations(d, moves)[0]
-			clockedPass(t, d, cfg, a, &now, 0, moves[2])
-			setReplacementPhase(t, cl.Client, "c", onlyJournalEntry(t, cl.Client), v1beta1.MigrationPhaseSurgePending, now)
-			clockedPass(t, d, cfg, a, &now, time.Minute)
-			addPendingGroup(t, cl.Client, "replacement-c")
+			f := newDomainCase(t, "b", "c")
+			f.d.Simulator = feasibleSimulator(nil)
+			evacuation := evacuationOf(f.moves[0], policy.ReasonNodeMaintenance)
+			f.runPlanAt(t, 0, f.moves[2])
+			setReplacementPhase(t, f.cl.Client, "c", onlyJournalEntry(t, f.cl.Client), v1beta1.MigrationPhaseSurgePending, f.now)
+			f.runPlanAt(t, time.Minute)
+			addPendingGroup(t, f.cl.Client, "replacement-c")
 			if failRead {
-				d.Reader = interceptor.NewClient(cl.Client.(client.WithWatch), interceptor.Funcs{
+				f.d.Reader = interceptor.NewClient(f.cl.Client.(client.WithWatch), interceptor.Funcs{
 					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 						if key.Name == "c-engine" {
 							return errors.New("read failed")
@@ -251,15 +274,15 @@ func TestDomainMovesYieldToAReplacementWhoseReadFails(t *testing.T) {
 					},
 				})
 			}
-			decisions := clockedPass(t, d, cfg, a, &now, 3*time.Minute, evacuation, moves[1])
-			entry := loadedJournal(t, cl.Client).Entries[0]
+			decisions := f.runPlanAt(t, 3*time.Minute, evacuation, f.moves[1])
+			entry := loadedJournal(t, f.cl.Client).Entries[0]
 			if want := map[bool]string{false: dispatchAcknowledged, true: dispatchStalled}[failRead]; entry.Phase != want {
 				t.Fatalf("prod/c's entry %+v, want it %s", entry, want)
 			}
 			if got := decisionFor(t, decisions, "prod/a"); got.DispatchReason != reasonPendingPodGroup {
 				t.Fatalf("evacuation: %+v, want it held %s", got, reasonPendingPodGroup)
 			}
-			if got := decisionFor(t, decisions, "prod/b"); got.DispatchReason != reasonEvacuationWaiting || len(requestsOn(t, cl.Client, "b")) != 0 {
+			if got := decisionFor(t, decisions, "prod/b"); got.DispatchReason != reasonEvacuationWaiting || len(requestsOn(t, f.cl.Client, "b")) != 0 {
 				t.Fatalf("prod/b's domain move: %+v, want it withheld %s", got, reasonEvacuationWaiting)
 			}
 		})

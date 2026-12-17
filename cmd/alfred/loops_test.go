@@ -43,8 +43,19 @@ func TestBuildLoopsWiresTheGaugesAndTheEarlyPass(t *testing.T) {
 		return nil
 	}
 	dispatcher := loops.decisions.Dispatcher.(*engine.Dispatcher)
-	if pass, replay := domainPolicy(loops.decisions.Policies), domainPolicy(dispatcher.Policies); pass == nil || pass.Metrics != m || replay == nil || replay.Metrics != nil {
-		t.Fatalf("domain policy of the pass %+v, of the replays %+v; want only the pass's to publish", pass, replay)
+	pass := domainPolicy(loops.decisions.Policies)
+	if pass == nil {
+		t.Fatal("decision loop missing domain policy")
+	}
+	if pass.Metrics != m {
+		t.Fatalf("decision loop domain policy metrics = %v, want %v", pass.Metrics, m)
+	}
+	replay := domainPolicy(dispatcher.Policies)
+	if replay == nil {
+		t.Fatal("dispatcher missing replay domain policy")
+	}
+	if replay.Metrics != nil {
+		t.Fatalf("replay domain policy metrics = %v, want nil", replay.Metrics)
 	}
 	m.DomainGangHeadroom.WithLabelValues("stale-pool", "4").Set(1)
 	loops.observations.Scorer(&snapshot.ClusterSnapshot{}, config.Default(), m)

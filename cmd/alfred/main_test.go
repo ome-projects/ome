@@ -273,7 +273,7 @@ func TestPtr(t *testing.T) {
 	}
 }
 
-func TestDecisionPolicies(t *testing.T) {
+func TestDecisionPoliciesInPriorityOrder(t *testing.T) {
 	var got []string
 	for _, p := range decisionPolicies(nil) {
 		got = append(got, p.Name())

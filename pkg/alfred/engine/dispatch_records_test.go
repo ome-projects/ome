@@ -46,47 +46,64 @@ type previousReleaseJournal struct {
 	BackoffUntil *time.Time `json:"backoffUntil,omitempty"`
 }
 
-var previousReleasePhases = map[string]bool{dispatchPrepared: true, dispatchSubmitted: true, dispatchAcknowledged: true,
-	dispatchCompleted: true, dispatchFailed: true, dispatchStalled: true}
+var previousReleasePhases = map[string]bool{
+	"prepared":     true,
+	"submitted":    true,
+	"acknowledged": true,
+	"completed":    true,
+	"failed":       true,
+	"stalled":      true,
+}
 
 // TestTheJournalStaysInThePreviousReleaseFormat stores a domain move for a
 // gang and abandons another that was never sent. The journal keeps only the
 // fields and phases the previous release reads; the beneficiary and the
 // abandoned request are recorded under their own key.
 func TestTheJournalStaysInThePreviousReleaseFormat(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	now := testNow
-	d.Now = func() time.Time { return now }
-	clockedPass(t, d, cfg, a, &now, 0, moves[0])
-	cl.failBeforeApply = true
-	if got := decisionFor(t, clockedPass(t, d, cfg, a, &now, time.Second, moves[1]), "prod/b"); got.DispatchReason != "SubmissionUncertain" {
-		t.Fatalf("second move: %+v, want a write attempt that did not apply", got)
+	f := newDomainCase(t, "b")
+	first := decisionFor(t, f.runPlanAt(t, 0, f.moves[0]), "prod/a")
+	if first.DispatchStatus != dispatchSubmitted || first.RequestUUID == "" {
+		t.Fatalf("first move: %+v, want submitted with UUID", first)
 	}
-	cl.failBeforeApply = false
-	clockedPass(t, d, cfg, a, &now, dispatchAbandonTimeout+time.Second)
+	f.cl.failBeforeApply = true
+	second := decisionFor(t, f.runPlanAt(t, time.Second, f.moves[1]), "prod/b")
+	if second.DispatchReason != "SubmissionUncertain" || second.RequestUUID == "" {
+		t.Fatalf("second move: %+v, want a write attempt that did not apply", second)
+	}
+	f.cl.failBeforeApply = false
+	f.runPlanAt(t, dispatchAbandonTimeout+time.Second)
 
-	cm := journalConfigMap(t, cl.Client)
-	decoder := json.NewDecoder(bytes.NewBufferString(cm.Data[dispatchStateKey]))
+	cm := journalConfigMap(t, f.cl.Client)
+	raw, ok := cm.Data["state.json"]
+	if !ok {
+		t.Fatal(`missing "state.json" key in dispatch state ConfigMap`)
+	}
+	decoder := json.NewDecoder(bytes.NewBufferString(raw))
 	decoder.DisallowUnknownFields()
 	var previous previousReleaseJournal
 	if err := decoder.Decode(&previous); err != nil {
-		t.Fatalf("the previous release cannot read %s: %v", cm.Data[dispatchStateKey], err)
+		t.Fatalf("the previous release cannot read %s: %v", raw, err)
 	}
-	if len(previous.Entries) != 1 || !previousReleasePhases[previous.Entries[0].Phase] {
-		t.Fatalf("journal entries %+v, want the stored move only, in a phase the previous release knows", previous.Entries)
+	if previous.Version != "v1" {
+		t.Fatalf("journal version = %q, want %q", previous.Version, "v1")
+	}
+	if len(previous.Entries) != 1 || previous.Entries[0].UUID != first.RequestUUID || !previousReleasePhases[previous.Entries[0].Phase] {
+		t.Fatalf("journal entries = %+v, want only %s in a previous-release phase", previous.Entries, first.RequestUUID)
 	}
 	records, err := decodeDispatchRecords(cm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	submitted, abandoned := records.Requests[previous.Entries[0].UUID], 0
-	for id, rec := range records.Requests {
-		if id != previous.Entries[0].UUID && rec.Domain && rec.Left != nil && rec.Stored == nil {
-			abandoned++
-		}
+	submitted, ok := records.Requests[first.RequestUUID]
+	if !ok || submitted.Beneficiary != f.moves[0].Beneficiary || submitted.Stored == nil {
+		t.Fatalf("first record %s = %+v (present=%t), want beneficiary %q and Stored set", first.RequestUUID, submitted, ok, f.moves[0].Beneficiary)
 	}
-	if submitted.Beneficiary != moves[0].Beneficiary || submitted.Stored == nil || abandoned != 1 {
-		t.Fatalf("records %+v, want the stored move's beneficiary and the abandoned request", records.Requests)
+	abandoned, ok := records.Requests[second.RequestUUID]
+	if !ok || !abandoned.Domain || abandoned.Left == nil || abandoned.Stored != nil {
+		t.Fatalf("second record %s = %+v (present=%t), want domain departure with Stored nil", second.RequestUUID, abandoned, ok)
+	}
+	if len(records.Requests) != 2 {
+		t.Fatalf("records = %+v, want only the two requests", records.Requests)
 	}
 }
 
@@ -94,8 +111,8 @@ func TestTheJournalStaysInThePreviousReleaseFormat(t *testing.T) {
 // record a domain move is withheld, so no charge is forgotten; an evacuation
 // is still submitted.
 func TestNewDomainWorkWaitsWhileTheRecordsAreFull(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	cm, j, err := loadDispatchJournal(context.Background(), cl.Client, "ome")
+	f := newDomainCase(t, "b")
+	cm, j, err := loadDispatchJournal(context.Background(), f.cl.Client, "ome")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,18 +120,17 @@ func TestNewDomainWorkWaitsWhileTheRecordsAreFull(t *testing.T) {
 	for i := range dispatchRecordsMax {
 		j.records.Requests[fmt.Sprintf("00000000-0000-4000-8000-%012d", i)] = requestRecord{Domain: true, Beneficiary: "g@d", Stored: &left, Left: &left}
 	}
-	if err := saveDispatchJournal(context.Background(), cl.Client, cm, j); err != nil {
+	if err := saveDispatchJournal(context.Background(), f.cl.Client, cm, j); err != nil {
 		t.Fatal(err)
 	}
-	now := testNow
-	d.Now = func() time.Time { return now }
-	evacuation := evacuations(d, moves)[1]
-	ds := clockedPass(t, d, cfg, a, &now, 0, moves[0], evacuation)
+	f.d.Simulator = feasibleSimulator(nil)
+	evacuation := evacuationOf(f.moves[1], policy.ReasonNodeMaintenance)
+	ds := f.runPlanAt(t, 0, f.moves[0], evacuation)
 	if got := decisionFor(t, ds, "prod/a"); got.DispatchReason != "DispatchRecordsFull" {
 		t.Fatalf("domain move: %+v, want withheld DispatchRecordsFull", got)
 	}
-	if got := decisionFor(t, ds, "prod/b"); got.DispatchStatus != "submitted" || cl.patches != 1 {
-		t.Fatalf("evacuation: %+v patches=%d, want submitted", got, cl.patches)
+	if got := decisionFor(t, ds, "prod/b"); got.DispatchStatus != "submitted" || f.cl.patches != 1 {
+		t.Fatalf("evacuation: %+v patches=%d, want submitted", got, f.cl.patches)
 	}
 }
 
@@ -127,10 +143,8 @@ func TestFullRecordsAgeOutWithoutOtherWork(t *testing.T) {
 	for _, n := range []int{dispatchRecordsMax - 1, dispatchRecordsMax} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			ctx := context.Background()
-			d, cl, _, moves, cfg, _ := domainMovesFixture(t)
-			now := testNow
-			d.Now = func() time.Time { return now }
-			cm, j, err := loadDispatchJournal(ctx, cl.Client, "ome")
+			f := newDomainCase(t)
+			cm, j, err := loadDispatchJournal(ctx, f.cl.Client, "ome")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -139,10 +153,11 @@ func TestFullRecordsAgeOutWithoutOtherWork(t *testing.T) {
 				left := stored.Add(64 * time.Minute)
 				j.records.Requests[fmt.Sprintf("00000000-0000-4000-8000-%012d", i)] = requestRecord{Domain: true, Beneficiary: "waiting/gang/engine/0@zone", Stored: &stored, Counted: true, Left: &left}
 			}
-			if err := saveDispatchJournal(ctx, cl.Client, cm, j); err != nil {
+			if err := saveDispatchJournal(ctx, f.cl.Client, cm, j); err != nil {
 				t.Fatal(err)
 			}
-			got := decisionFor(t, clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, 48*time.Hour, moves[0]), "prod/a")
+			f.leader = &Arbiter{Ledger: NewLedger()}
+			got := decisionFor(t, f.runPlanAt(t, 48*time.Hour, f.moves[0]), "prod/a")
 			if got.DispatchStatus != "submitted" {
 				t.Fatalf("domain move two days after %d requests left the journal: %+v, want submitted", n, got)
 			}
@@ -163,9 +178,10 @@ func paddedBeneficiary(i, n int) string {
 	return "prod/" + strings.TrimSuffix(name, ".") + "x/engine/0@source"
 }
 
-// domainHistoryOfSize records 800 domain requests that left the journal, and
-// one that just ended in it, encoded to the records' size limit less free.
-func domainHistoryOfSize(t *testing.T, cl client.Client, free int) {
+// domainHistoryOfSize records 799 domain requests that left the journal and one
+// that just ended in it, encoded to the records' size limit less free. It
+// returns the oldest and second-oldest departed request UUIDs.
+func domainHistoryOfSize(t *testing.T, cl client.Client, free int) (oldest, nextOldest string) {
 	t.Helper()
 	ctx := context.Background()
 	cm, j, err := loadDispatchJournal(ctx, cl, "ome")
@@ -205,30 +221,44 @@ func domainHistoryOfSize(t *testing.T, cl client.Client, free int) {
 	if size := len(journalConfigMap(t, cl).Data[dispatchRecordsKey]); size != dispatchRecordsMaxBytes-free {
 		t.Fatalf("fixture: records of %d bytes, want %d", size, dispatchRecordsMaxBytes-free)
 	}
+	return ids[len(ids)-1], ids[len(ids)-2]
 }
 
-// TestDomainHistoryLeavesHealthEvacuationsRoom: the records hold 800 domain
-// requests that left the journal, up to 8 KiB or 8 bytes below their size
-// limit, and nothing is in flight. A health evacuation is submitted either
+// TestDomainHistoryLeavesHealthEvacuationsRoom: the records hold 799 departed
+// domain requests and one current entry, up to 8 KiB or 8 bytes below their
+// size limit, and nothing is in flight. A health evacuation is submitted either
 // way: the oldest of that history goes to make room. A domain move beside the
 // same records waits: their encoding is past the share domain work may use.
 func TestDomainHistoryLeavesHealthEvacuationsRoom(t *testing.T) {
 	for _, free := range []int{8192, 8} {
 		t.Run(fmt.Sprint(free), func(t *testing.T) {
-			d, cl, snap, moves, cfg, a := domainMovesFixture(t)
-			cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 50
-			domainHistoryOfSize(t, cl.Client, free)
-			health := evacuations(d, moves)[0]
-			health.Reason = policy.ReasonNodeUnhealthy
-			d.Policies = []policy.Policy{&stubPolicy{out: []policy.Candidate{health}}}
-			if _, ds := d.Execute(context.Background(), snap, []policy.Candidate{health}, cfg, a); decisionFor(t, ds, "prod/a").DispatchStatus != "submitted" {
-				t.Fatalf("health evacuation beside domain history: %+v, want submitted", decisionFor(t, ds, "prod/a"))
+			f := newDomainCase(t)
+			f.cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 50
+			oldest, _ := domainHistoryOfSize(t, f.cl.Client, free)
+			before := len(loadedJournal(t, f.cl.Client).records.Requests)
+			f.d.Simulator = feasibleSimulator(nil)
+			health := evacuationOf(f.moves[0], policy.ReasonNodeUnhealthy)
+			ds := f.runPlanAt(t, 0, health)
+			got := decisionFor(t, ds, "prod/a")
+			if got.DispatchStatus != dispatchSubmitted || got.RequestUUID == "" {
+				t.Fatalf("health evacuation beside domain history: %+v, want submitted", got)
+			}
+			after := loadedJournal(t, f.cl.Client).records.Requests
+			if _, ok := after[got.RequestUUID]; !ok {
+				t.Fatalf("new evacuation record %s missing", got.RequestUUID)
+			}
+			if free == 8 {
+				if _, ok := after[oldest]; ok {
+					t.Fatalf("oldest departed record %s still present under byte pressure", oldest)
+				}
+			} else if len(after) != before+1 {
+				t.Fatalf("records = %d, want %d with %d bytes free", len(after), before+1, free)
 			}
 
-			d, cl, snap, moves, cfg, a = domainMovesFixture(t)
-			cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 50
-			domainHistoryOfSize(t, cl.Client, free)
-			if _, ds := d.Execute(context.Background(), snap, moves, cfg, a); decisionFor(t, ds, "prod/a").DispatchReason != "DispatchRecordsFull" || cl.patches != 0 {
+			f = newDomainCase(t)
+			f.cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 50
+			domainHistoryOfSize(t, f.cl.Client, free)
+			if ds := f.runPlanAt(t, 0, f.moves...); decisionFor(t, ds, "prod/a").DispatchReason != "DispatchRecordsFull" || f.cl.patches != 0 {
 				t.Fatalf("domain move beside domain history: %+v, want withheld DispatchRecordsFull", decisionFor(t, ds, "prod/a"))
 			}
 		})
@@ -242,25 +272,24 @@ func TestDomainHistoryLeavesHealthEvacuationsRoom(t *testing.T) {
 // workload: the still-live request kept its record, and so its lane, past
 // the records' day.
 func TestALiveAnnotationKeepsItsRecordPastTheWindow(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b", "c", "d")
-	now := testNow
-	d.Now = func() time.Time { return now }
-	clockedPass(t, d, cfg, a, &now, 0, moves[0])
-	first := onlyJournalEntry(t, cl.Client)
-	recordStatus(t, cl.Client, first.UUID, v1beta1.MigrationPhaseFailed, now)
-	clockedPass(t, d, cfg, a, &now, time.Minute)
+	f := newDomainCase(t, "b", "c", "d")
+	f.runPlanAt(t, 0, f.moves[0])
+	first := onlyJournalEntry(t, f.cl.Client)
+	recordStatus(t, f.cl.Client, first.UUID, v1beta1.MigrationPhaseFailed, f.now)
+	f.runPlanAt(t, time.Minute)
 	for i, at := range []time.Duration{25 * time.Hour, 50 * time.Hour} {
-		if got := decisionFor(t, clockedPass(t, d, cfg, a, &now, at, moves[i+1]), moves[i+1].Workload.String()); got.DispatchStatus != "submitted" {
+		if got := decisionFor(t, f.runPlanAt(t, at, f.moves[i+1]), f.moves[i+1].Workload.String()); got.DispatchStatus != "submitted" {
 			t.Fatalf("fixture: domain move %d: %+v, want submitted", i+1, got)
 		}
 	}
-	rec, kept := loadedJournal(t, cl.Client).records.Requests[first.UUID]
-	if len(requestsOn(t, cl.Client, "a")) != 1 || !kept || !rec.Live {
-		t.Fatalf("first request's annotation %v, record %+v kept=%t; want the annotation live and its record kept", requestsOn(t, cl.Client, "a"), rec, kept)
+	rec, kept := loadedJournal(t, f.cl.Client).records.Requests[first.UUID]
+	if len(requestsOn(t, f.cl.Client, "a")) != 1 || !kept || !rec.Live {
+		t.Fatalf("first request's annotation %v, record %+v kept=%t; want the annotation live and its record kept", requestsOn(t, f.cl.Client, "a"), rec, kept)
 	}
-	health := evacuations(d, moves)[3]
-	health.Reason = policy.ReasonNodeUnhealthy
-	if got := decisionFor(t, clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, 50*time.Hour+time.Minute, health), "prod/d"); got.DispatchStatus != "submitted" {
+	f.d.Simulator = feasibleSimulator(nil)
+	health := evacuationOf(f.moves[3], policy.ReasonNodeUnhealthy)
+	f.leader = &Arbiter{Ledger: NewLedger()}
+	if got := decisionFor(t, f.runPlanAt(t, 50*time.Hour+time.Minute, health), "prod/d"); got.DispatchStatus != "submitted" {
 		t.Fatalf("unrelated health evacuation: %+v, want submitted", got)
 	}
 }
@@ -273,20 +302,20 @@ func TestALiveRecordExpiresOnceItsRequestIsGone(t *testing.T) {
 	j := &dispatchJournal{Version: "v1", records: newDispatchRecords()}
 	j.records.Requests["request"] = requestRecord{Domain: true, Left: &left}
 	j.markLive(map[string]bool{"request": true})
-	j.settle(testNow)
+	j.syncRecords(testNow)
 	if _, kept := j.records.Requests["request"]; !kept {
 		t.Fatal("record of a live request dropped")
 	}
 	j.markLive(map[string]bool{})
-	j.settle(testNow)
+	j.syncRecords(testNow)
 	if rec, kept := j.records.Requests["request"]; kept {
 		t.Fatalf("record %+v kept after its request was read gone, want it dropped", rec)
 	}
 }
 
-// staleLiveRecords fills the records 20 KiB past the share domain work may
-// use with domain requests that left the journal long ago, each marked live by
-// the last read that saw it, or not.
+// staleLiveRecords fills the records past the domain byte gate, below the hard
+// byte and entry limits, with domain requests that left the journal long ago,
+// each marked live or not.
 func staleLiveRecords(t *testing.T, cl client.Client, live bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -294,16 +323,20 @@ func staleLiveRecords(t *testing.T, cl client.Client, live bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for n := 1; ; n++ {
+	const batch = 600
+	for n := 1; n <= batch; n++ {
 		stored := testNow.Add(-time.Duration(n+65) * time.Minute)
 		left, deadline := stored.Add(64*time.Minute), stored.Add(time.Hour)
 		j.records.Requests[fmt.Sprintf("00000000-0000-4000-8000-%012d", n)] = requestRecord{Domain: true, Beneficiary: fmt.Sprintf("prod/w-%d/engine/0@source", n),
 			Attempted: &stored, Stored: &stored, Counted: true, Left: &left, Deadline: &deadline, Replica: "replica-uid", Live: live, Nodes: 1}
-		if raw, err := json.Marshal(j.records); err != nil {
-			t.Fatal(err)
-		} else if len(raw) > dispatchRecordsDomainBytes+20*1024 {
-			break
-		}
+	}
+	raw, err := json.Marshal(j.records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) <= dispatchRecordsDomainBytes || len(raw) >= dispatchRecordsMaxBytes || len(j.records.Requests) >= dispatchRecordsMax {
+		t.Fatalf("fixture: %d records, %d bytes; want above %d bytes, below %d bytes and %d records",
+			len(j.records.Requests), len(raw), dispatchRecordsDomainBytes, dispatchRecordsMaxBytes, dispatchRecordsMax)
 	}
 	if err := saveDispatchJournal(ctx, cl, cm, j); err != nil {
 		t.Fatal(err)
@@ -322,24 +355,20 @@ func TestStaleLiveMarksAreReadAgainAtTheByteGate(t *testing.T) {
 		live, readFails bool
 	}{{"marked live", true, false}, {"not marked", false, false}, {"marked live, read fails", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, cl, _, moves, cfg, _ := domainMovesFixture(t)
-			cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 60
-			staleLiveRecords(t, cl.Client, tc.live)
-			now := testNow.Add(48 * time.Hour)
-			d.Now = func() time.Time { return now }
-			observed, err := d.freshObservation(context.Background(), cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
+			f := newDomainCase(t)
+			f.cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 60
+			staleLiveRecords(t, f.cl.Client, tc.live)
+			f.now = testNow.Add(48 * time.Hour)
+			observed := f.observe(t)
 			if tc.readFails {
-				d.Reader = interceptor.NewClient(cl.Client.(client.WithWatch), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				f.d.Reader = interceptor.NewClient(f.cl.Client.(client.WithWatch), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					if _, ok := list.(*v1beta1.InferenceReplicaList); ok {
 						return errors.New("replica list failed")
 					}
 					return c.List(ctx, list, opts...)
 				}})
 			}
-			_, decisions := d.Execute(context.Background(), observed, moves[:1], cfg, &Arbiter{Ledger: NewLedger()})
+			_, decisions := f.d.Execute(context.Background(), observed, f.moves[:1], f.cfg, &Arbiter{Ledger: NewLedger()})
 			got := decisionFor(t, decisions, "prod/a")
 			if tc.readFails {
 				if got.DispatchReason != "DispatchRecordsFull" {
@@ -361,41 +390,37 @@ func TestStaleLiveMarksAreReadAgainAtTheByteGate(t *testing.T) {
 // Once that evacuation completed, the next one of prod/b is submitted: the
 // domain request holds only domain work.
 func TestRecordsUnderPressureKeepALiveRequest(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	now := testNow
-	d.Now = func() time.Time { return now }
-	domainHistoryOfSize(t, cl.Client, 8)
-	records := loadedJournal(t, cl.Client).records.Requests
-	oldest := ""
-	for id, rec := range records {
-		if rec.Left != nil && (oldest == "" || rec.Left.Before(*records[oldest].Left)) {
-			oldest = id
-		}
-	}
+	f := newDomainCase(t, "b")
+	oldest, nextOldest := domainHistoryOfSize(t, f.cl.Client, 8)
 	var owner v1beta1.InferenceService
-	getObject(t, cl.Client, "prod", "a", &owner)
-	e, err := newDispatchEntry(moves[0], owner.UID, "a-engine", "ir-uid", "fingerprint", now.Add(-3*time.Hour))
+	getObject(t, f.cl.Client, "prod", "a", &owner)
+	e, err := newDispatchEntry(f.moves[0], owner.UID, "a-engine", "ir-uid", "fingerprint", f.now.Add(-3*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	owner.Annotations = map[string]string{migrationRequestPrefix + oldest: e.Payload}
-	updateObject(t, cl.Client, &owner)
+	updateObject(t, f.cl.Client, &owner)
 
-	health := evacuations(d, moves)[1]
-	health.Reason = policy.ReasonNodeUnhealthy
-	got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 0, health), "prod/b")
-	if _, kept := loadedJournal(t, cl.Client).records.Requests[oldest]; got.DispatchStatus != "submitted" || !kept {
+	f.d.Simulator = feasibleSimulator(nil)
+	health := evacuationOf(f.moves[1], policy.ReasonNodeUnhealthy)
+	got := decisionFor(t, f.runPlanAt(t, 0, health), "prod/b")
+	after := loadedJournal(t, f.cl.Client).records.Requests
+	if _, kept := after[oldest]; got.DispatchStatus != dispatchSubmitted || !kept {
 		t.Fatalf("health evacuation %+v, live request's record kept=%t; want it submitted and the record kept", got, kept)
 	}
+	if _, ok := after[nextOldest]; ok {
+		t.Fatalf("eligible departed record %s still present under byte pressure", nextOldest)
+	}
 	var ir v1beta1.InferenceReplica
-	getObject(t, cl.Client, "prod", "b-engine", &ir)
-	done := metav1.NewTime(now)
+	getObject(t, f.cl.Client, "prod", "b-engine", &ir)
+	done := metav1.NewTime(f.now)
 	ir.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: got.RequestUUID, SourceInstance: 0, Trigger: v1beta1.MigrationTriggerManual, FromNode: health.FromNode,
 		Phase: v1beta1.MigrationPhaseCompleted, StartedAt: done, CompletedAt: &done}}
-	updateObject(t, cl.Client, &ir)
-	removeRequest(t, cl.Client, "b", got.RequestUUID)
-	clockedPass(t, d, cfg, a, &now, time.Minute)
-	if got = decisionFor(t, clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, 3*time.Hour, health), "prod/b"); got.DispatchStatus != "submitted" {
+	updateObject(t, f.cl.Client, &ir)
+	removeRequest(t, f.cl.Client, "b", got.RequestUUID)
+	f.runPlanAt(t, time.Minute)
+	f.leader = &Arbiter{Ledger: NewLedger()}
+	if got = decisionFor(t, f.runPlanAt(t, 3*time.Hour, health), "prod/b"); got.DispatchStatus != "submitted" {
 		t.Fatalf("next health evacuation: %+v, want submitted", got)
 	}
 }
@@ -406,36 +431,32 @@ func TestRecordsUnderPressureKeepALiveRequest(t *testing.T) {
 // evacuation is written, and the records make room without that record. A
 // minute after the completion was read, the record drops its receiver.
 func TestRecordsUnderPressureKeepASettlingPin(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	now := testNow
-	d.Now = func() time.Time { return now }
-	domainHistoryOfSize(t, cl.Client, 8)
-	cm, j, err := loadDispatchJournal(context.Background(), cl.Client, "ome")
+	f := newDomainCase(t, "b")
+	oldest, nextOldest := domainHistoryOfSize(t, f.cl.Client, 8)
+	cm, j, err := loadDispatchJournal(context.Background(), f.cl.Client, "ome")
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldest := ""
-	for id, rec := range j.records.Requests {
-		if rec.Left != nil && (oldest == "" || rec.Left.Before(*j.records.Requests[oldest].Left)) {
-			oldest = id
-		}
-	}
-	seen := now.Add(-10 * time.Second)
+	seen := f.now.Add(-10 * time.Second)
 	rec := j.records.Requests[oldest]
 	rec.CompletedSeen, rec.Receiver = &seen, &receiverPin{Workload: types.NamespacedName{Namespace: "prod", Name: "done"}, Component: "engine", TopologyKey: "zone", Values: []string{"z"}, Nodes: 1}
 	j.records.Requests[oldest] = rec
-	if err := saveDispatchJournal(context.Background(), cl.Client, cm, j); err != nil {
+	if err := saveDispatchJournal(context.Background(), f.cl.Client, cm, j); err != nil {
 		t.Fatal(err)
 	}
-	health := evacuations(d, moves)[1]
-	health.Reason = policy.ReasonNodeUnhealthy
-	got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 0, health), "prod/b")
-	kept, ok := loadedJournal(t, cl.Client).records.Requests[oldest]
-	if got.DispatchStatus != "submitted" || !ok || kept.Receiver == nil {
+	f.d.Simulator = feasibleSimulator(nil)
+	health := evacuationOf(f.moves[1], policy.ReasonNodeUnhealthy)
+	got := decisionFor(t, f.runPlanAt(t, 0, health), "prod/b")
+	after := loadedJournal(t, f.cl.Client).records.Requests
+	kept, ok := after[oldest]
+	if got.DispatchStatus != dispatchSubmitted || !ok || kept.Receiver == nil {
 		t.Fatalf("health evacuation %+v, settling record %+v kept=%t; want it submitted and the record and its receiver kept", got, kept, ok)
 	}
-	j = loadedJournal(t, cl.Client)
-	if j.settle(seen.Add(completedPinSettle)); j.records.Requests[oldest].Receiver != nil {
+	if _, ok := after[nextOldest]; ok {
+		t.Fatalf("eligible departed record %s still present under byte pressure", nextOldest)
+	}
+	j = loadedJournal(t, f.cl.Client)
+	if j.syncRecords(seen.Add(completedPinSettle)); j.records.Requests[oldest].Receiver != nil {
 		t.Fatalf("record %+v a minute after its completion was read, want no receiver", j.records.Requests[oldest])
 	}
 }
@@ -453,19 +474,27 @@ func TestAnEntrysRecordDecidesItsLane(t *testing.T) {
 	if !j.domain(e) {
 		t.Fatal("entry with no record, domain payload: not a domain entry")
 	}
+	if j.domain(unreadable) {
+		t.Fatal("entry with no record, unreadable payload: reported as domain")
+	}
 	j.records.Requests[unreadable.UUID] = requestRecord{Domain: true}
 	if !j.domain(unreadable) {
 		t.Fatal("entry whose record says domain: not a domain entry")
 	}
+	j.records.Requests[e.UUID] = requestRecord{Domain: false}
+	if j.domain(e) {
+		t.Fatal("entry whose record says non-domain, domain payload: reported as domain")
+	}
 }
 
 func TestRecordsWithAReceiverNeverReadCompletedAreMalformed(t *testing.T) {
-	cm := &corev1.ConfigMap{Data: map[string]string{dispatchRecordsKey: `{"version":"v1","requests":{"u":{"receiver":{"workload":{"Namespace":"prod","Name":"a"},"component":"engine","instance":0,"topologyKey":"example.com/zone","values":["z"],"nodes":1}}}}`}}
-	if _, err := decodeDispatchRecords(cm); err == nil {
+	const receiver = `"receiver":{"workload":{"Namespace":"prod","Name":"a"},"component":"engine","instance":0,"topologyKey":"example.com/zone","values":["z"],"nodes":1}`
+	malformed := `{"version":"v1","requests":{"u":{` + receiver + `}}}`
+	if _, err := decodeDispatchRecords(&corev1.ConfigMap{Data: map[string]string{dispatchRecordsKey: malformed}}); err == nil {
 		t.Fatal("records with a receiver and no completedSeen were accepted")
 	}
-	seen := `{"version":"v1","requests":{"u":{"completedSeen":"2026-01-02T03:04:05Z","receiver":{"workload":{"Namespace":"prod","Name":"a"},"component":"engine","instance":0,"topologyKey":"example.com/zone","values":["z"],"nodes":1}}}}`
-	if _, err := decodeDispatchRecords(&corev1.ConfigMap{Data: map[string]string{dispatchRecordsKey: seen}}); err != nil {
+	valid := `{"version":"v1","requests":{"u":{"completedSeen":"2026-01-02T03:04:05Z",` + receiver + `}}}`
+	if _, err := decodeDispatchRecords(&corev1.ConfigMap{Data: map[string]string{dispatchRecordsKey: valid}}); err != nil {
 		t.Fatalf("well-formed records rejected: %v", err)
 	}
 }

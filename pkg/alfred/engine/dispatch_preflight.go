@@ -76,13 +76,68 @@ func capturedOwners(s *input.Snapshot, c policy.Candidate) (*v1beta1.InferenceSe
 	return owner, nil
 }
 
+// placementKind is how a move's target is placed and fenced: simulated by
+// Alfred, placed onto a new TPU slice by the slice scheduler, or pinned to a
+// required target for the scheduler to place.
+type placementKind int
+
+const (
+	placementSimulated placementKind = iota
+	placementSlice
+	placementPinned
+)
+
+// movePlacement classifies c. A journaled retry carries no plan, but its
+// request keeps a pinned move's required target, and of the other moves only a
+// slice move records no targets.
+func movePlacement(c policy.Candidate, existing *dispatchEntry) placementKind {
+	switch {
+	case c.RequiredTarget != nil:
+		return placementPinned
+	case c.TPUSlice != nil || (existing != nil && len(existing.Targets) == 0):
+		return placementSlice
+	default:
+		return placementSimulated
+	}
+}
+
+// observeFor returns the observation a move's policy replay needs: a lossless
+// read for a simulated move, and the cache-backed read otherwise so large
+// clusters avoid cluster-wide pod lists.
+func (d *Dispatcher) observeFor(ctx context.Context, kind placementKind, cfg *config.Config) (*snapshot.ClusterSnapshot, error) {
+	if kind == placementSimulated {
+		return d.freshObservation(ctx, cfg)
+	}
+	return d.unsimulatedObservation(ctx, cfg)
+}
+
 // captureFor returns the lossless capture a move needs: the whole scheduling
 // input for a simulated move, only the source otherwise.
-func (d *Dispatcher) captureFor(ctx context.Context, simulated bool, source input.Source) (*input.Snapshot, error) {
-	if simulated {
+func (d *Dispatcher) captureFor(ctx context.Context, kind placementKind, source input.Source) (*input.Snapshot, error) {
+	if kind == placementSimulated {
 		return input.Capture(ctx, d.Reader, d.now)
 	}
 	return input.CaptureSource(ctx, d.Reader, source, d.now)
+}
+
+// replayObservation readies s for the dispatcher's policy replays as the
+// decision pass readied its own: both see the holdoffs, the moves per
+// beneficiary, the targets held off and the pinned requests from the journal.
+func (d *Dispatcher) replayObservation(s *snapshot.ClusterSnapshot, arbiter *Arbiter, j *dispatchJournal, existing *dispatchEntry) *snapshot.ClusterSnapshot {
+	if arbiter.Ledger == nil {
+		return s
+	}
+	s = arbiter.Ledger.annotate(s, d.now())
+	if existing != nil {
+		// A retry is planned again as if its own write had not been tried:
+		// the room it claims is the room its replacement takes, and the move
+		// charged to its gang is this one.
+		delete(s.PinnedRequests, existing.UUID)
+		if rec := j.records.Requests[existing.UUID]; rec.chargedAt() != nil {
+			s.BeneficiaryMoves[rec.Beneficiary]--
+		}
+	}
+	return s
 }
 
 // observationFrom builds a snapshot from reader; preflight prepares it for the
@@ -122,59 +177,21 @@ func (d *Dispatcher) freshCandidate(s *snapshot.ClusterSnapshot, c policy.Candid
 // returns the evidence for the request, or the reason it is withheld.
 func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSnapshot, c policy.Candidate, cfg *config.Config, arbiter *Arbiter, j *dispatchJournal, existing *dispatchEntry) (dispatchEvidence, string) {
 	var empty dispatchEvidence
-	// A move onto a new OME-provisioned TPU slice is placed by the slice
-	// scheduler, and a pinned move, one with a required target, by the
-	// scheduler inside that target: Alfred simulates neither. Both keep every
-	// other check below; the policy replay re-checks the room. They also skip
-	// the cluster-wide API reads, which do not fit a large cluster. A journaled
-	// retry carries no plan, but its request keeps a pinned move's required
-	// target, and of the other moves only a slice move records no targets.
-	pinned := c.RequiredTarget != nil
-	sliceMove := c.TPUSlice != nil || (existing != nil && len(existing.Targets) == 0 && !pinned)
-	simulated := !sliceMove && !pinned
-	if simulated && d.Simulator == nil {
+	kind := movePlacement(c, existing)
+	if kind == placementSimulated && d.Simulator == nil {
 		return empty, reasonSimulationUnavailable
 	}
-	observe := d.freshObservation
-	if !simulated {
-		observe = d.unsimulatedObservation
-	}
-	fresh, err := observe(ctx, cfg)
+	fresh, err := d.observeFor(ctx, kind, cfg)
 	if err != nil {
 		return empty, reasonObservationUnavailable
 	}
-	// prepare readies an observation for the policy replays as the pass
-	// readied its own: both see the holdoffs, the moves per beneficiary and
-	// the targets held off that Execute just read from the journal.
-	prepare := func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
-		if arbiter.Ledger == nil {
-			return s
-		}
-		s = s.WithMoveHoldoffs(arbiter.Ledger.MoveHoldoffs())
-		s.BeneficiaryMoves = arbiter.Ledger.BeneficiaryMoves(d.now())
-		s.TargetHoldoffs = arbiter.Ledger.TargetHoldoffs(d.now())
-		s.PinnedRequests = arbiter.Ledger.PinnedRequests()
-		if existing != nil {
-			// A retry is planned again as if its own write had not been
-			// tried: the room it claims is the room its replacement takes,
-			// and the move charged to its gang is this one.
-			delete(s.PinnedRequests, existing.UUID)
-			if rec := j.requestRecords()[existing.UUID]; rec.chargedAt() != nil {
-				s.BeneficiaryMoves[rec.Beneficiary]--
-			}
-		}
-		return s
-	}
-	fresh = prepare(fresh)
+	fresh = d.replayObservation(fresh, arbiter, j, existing)
 	current, ok := d.freshCandidate(fresh, c, cfg)
-	if !ok || (current.TPUSlice != nil) != sliceMove {
+	if !ok || (current.TPUSlice != nil) != (kind == placementSlice) {
 		return empty, reasonPolicyNoLongerEligible
 	}
-	retry := ""
-	if existing != nil {
-		retry = existing.UUID
-	}
-	decisions := arbiter.admit(fresh, []policy.Candidate{current}, cfg, d.now(), retry)
+	retryUUID := existingUUID(existing)
+	decisions := arbiter.admit(fresh, []policy.Candidate{current}, cfg, d.now(), retryUUID)
 	if len(decisions) != 1 || !decisions[0].Admitted {
 		if len(decisions) == 1 {
 			return empty, decisions[0].Reason
@@ -182,7 +199,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 		return empty, reasonNotAdmitted
 	}
 	source := input.Source{Namespace: current.Workload.Namespace, InferenceService: current.Workload.Name, Component: current.Component, Instance: current.Instance, FromNode: current.FromNode}
-	captured, err := d.captureFor(ctx, simulated, source)
+	captured, err := d.captureFor(ctx, kind, source)
 	if err != nil {
 		return empty, reasonSnapshotUnavailable
 	}
@@ -204,10 +221,10 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	}
 	var request scheduling.Request
 	var sourcePods []corev1.Pod
-	if sliceMove && len(hints) != 0 {
+	if kind == placementSlice && len(hints) != 0 {
 		return empty, reasonSourceUnsupported
 	}
-	if simulated {
+	if kind == placementSimulated {
 		request, err = input.BuildExecutionRequest(captured, source, cfg.Scheduling, requestID, hints, d.now(), predictionMaxAge)
 		sourcePods = request.SourcePods
 	} else {
@@ -227,7 +244,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	}
 	owner := fresh.Workloads[current.Workload].ISVC
 	ir := fresh.Workloads[current.Workload].Components[current.Component].IR
-	if !simulated {
+	if kind != placementSimulated {
 		// The observation may lag; the submit-time fence compares the owner's
 		// ResourceVersion with a direct read, so use the lossless copies.
 		if owner, ir = capturedOwners(captured, current); owner == nil || ir == nil {
@@ -253,7 +270,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 		return empty, reasonSourceChanged
 	}
 	var result scheduling.Result
-	if simulated {
+	if kind == placementSimulated {
 		result, err = d.Simulator.Evaluate(ctx, request)
 		if err != nil || scheduling.ValidateResult(request, result) != nil || result.Decision != scheduling.DecisionFeasible {
 			return empty, reasonSimulationNotFeasible
@@ -265,21 +282,21 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	// Re-read after simulation: source identity and scheduling objects must still
 	// agree. Lists are not a transaction; the final owner CAS fences only the
 	// submission, not future consumer acceptance (v1 has no incarnation fence).
-	final, err := observe(ctx, cfg)
+	final, err := d.observeFor(ctx, kind, cfg)
 	if err != nil {
 		return empty, reasonObservationUnavailable
 	}
-	final = prepare(final)
+	final = d.replayObservation(final, arbiter, j, existing)
 	finalCandidate, ok := d.freshCandidate(final, current, cfg)
-	if !ok || (finalCandidate.TPUSlice != nil) != sliceMove {
+	if !ok || (finalCandidate.TPUSlice != nil) != (kind == placementSlice) {
 		return empty, reasonPolicyNoLongerEligible
 	}
-	finalCapture, err := d.captureFor(ctx, simulated, source)
+	finalCapture, err := d.captureFor(ctx, kind, source)
 	if err != nil {
 		return empty, reasonSnapshotUnavailable
 	}
 	var finalSourcePods []corev1.Pod
-	if simulated {
+	if kind == placementSimulated {
 		var finalRequest scheduling.Request
 		finalRequest, err = input.BuildExecutionRequest(finalCapture, source, cfg.Scheduling, requestID, hints, d.now(), predictionMaxAge)
 		finalSourcePods = finalRequest.SourcePods
@@ -294,7 +311,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	}
 	finalOwner := final.Workloads[current.Workload].ISVC
 	finalIR := final.Workloads[current.Workload].Components[current.Component].IR
-	if !simulated {
+	if kind != placementSimulated {
 		if finalOwner, finalIR = capturedOwners(finalCapture, current); finalOwner == nil || finalIR == nil {
 			return empty, reasonSourceChanged
 		}
@@ -316,7 +333,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	}
 	// A pinned move's placement is the scheduler's, inside the required target,
 	// so changes to the captured scheduling objects do not withhold it.
-	if !pinned && !input.SameSchedulingState(captured, finalCapture) {
+	if kind != placementPinned && !input.SameSchedulingState(captured, finalCapture) {
 		return empty, reasonSchedulingStateChanged
 	}
 	if finalCandidate.Policy == defrag.PolicyName {
@@ -340,7 +357,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	if reason := dispatchBudget(finalCapture, j, finalCandidate, cfg, d.now(), existing); reason != "" {
 		return empty, reason
 	}
-	decisions = arbiter.admit(final, []policy.Candidate{finalCandidate}, cfg, d.now(), retry)
+	decisions = arbiter.admit(final, []policy.Candidate{finalCandidate}, cfg, d.now(), retryUUID)
 	if len(decisions) != 1 || !decisions[0].Admitted {
 		return empty, reasonSafetyStateChanged
 	}
@@ -364,8 +381,8 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 		}
 		targets[placement.NodeName] = true
 	}
-	if err := d.executionEnabled(ctx, cfg); err != nil {
-		return empty, err.Error()
+	if reason := d.executionGate(ctx, cfg); reason != "" {
+		return empty, reason
 	}
 	names := make([]string, 0, len(targets))
 	for name := range targets {

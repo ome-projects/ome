@@ -148,15 +148,15 @@ type breakerState struct {
 	til      time.Time
 }
 
+func (s breakerState) clone() breakerState {
+	return breakerState{outcomes: slices.Clone(s.outcomes), til: s.til}
+}
+
 func (l *Ledger) breaker() breakerState {
-	return breakerState{outcomes: append([]bool(nil), l.outcomes...), til: l.breakerTil}
+	return breakerState{outcomes: l.outcomes, til: l.breakerTil}.clone()
 }
 
 func (l *Ledger) setBreaker(s breakerState) { l.outcomes, l.breakerTil = s.outcomes, s.til }
-
-func (l *Ledger) domainBreakerState() breakerState {
-	return breakerState{outcomes: append([]bool(nil), l.domainBreaker.outcomes...), til: l.domainBreaker.til}
-}
 
 // NewLedger returns an empty ledger.
 func NewLedger() *Ledger { return &Ledger{} }
@@ -221,6 +221,18 @@ func (l *Ledger) load(j *dispatchJournal, now time.Time) {
 	l.beneficiaryRequests = beneficiaryRequests(j)
 	l.targetHoldoffs = journalTargetHoldoffs(j)
 	l.pinnedRequests = journalPinnedRequests(j, now)
+}
+
+// annotate returns snap with what l loaded from the journal as of now: the
+// move holdoffs, the moves per beneficiary, the targets held off and the
+// pinned requests. The decision pass and the dispatcher's policy replays so
+// judge alike.
+func (l *Ledger) annotate(snap *snapshot.ClusterSnapshot, now time.Time) *snapshot.ClusterSnapshot {
+	snap = snap.WithMoveHoldoffs(l.MoveHoldoffs())
+	snap.BeneficiaryMoves = l.BeneficiaryMoves(now)
+	snap.TargetHoldoffs = l.TargetHoldoffs(now)
+	snap.PinnedRequests = l.PinnedRequests()
+	return snap
 }
 
 // MoveHoldoffs returns, for the snapshot, the instant each held-off workload

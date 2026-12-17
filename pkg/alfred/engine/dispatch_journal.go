@@ -42,6 +42,8 @@ const (
 	// dispatchAbandoned reports a prepared request that was never submitted.
 	// Its entry leaves the journal.
 	dispatchAbandoned = "abandoned"
+	// dispatchWithheld reports an admitted move the dispatcher did not submit.
+	dispatchWithheld = "withheld"
 
 	dispatchStateMaxBytes = 512 * 1024
 	dispatchMaxEntries    = 256
@@ -93,7 +95,7 @@ type dispatchJournal struct {
 	Entries      []dispatchEntry `json:"entries"`
 	BackoffUntil *time.Time      `json:"backoffUntil,omitempty"`
 	// records is kept under dispatchRecordsKey, beside the journal.
-	records *dispatchRecords
+	records dispatchRecords
 }
 
 func loadDispatchJournal(
@@ -282,13 +284,11 @@ func writeDispatchJournal(
 		updated.Data = make(map[string]string)
 	}
 	updated.Data[dispatchStateKey] = string(raw)
-	if journal.records != nil {
-		records, err := encodeDispatchRecords(journal.records)
-		if err != nil {
-			return err
-		}
-		updated.Data[dispatchRecordsKey] = records
+	records, err := journal.records.trimAndEncode(dispatchRecordsMaxBytes)
+	if err != nil {
+		return err
 	}
+	updated.Data[dispatchRecordsKey] = records
 	for annotation, breaker := range breakers {
 		checkpoint, err := encodeBreakerCheckpoint(newBreakerCheckpoint(breaker, string(raw)))
 		if err != nil {
@@ -334,13 +334,26 @@ func (entry dispatchEntry) failedMove() bool {
 	return entry.Phase == dispatchFailed && entry.Reason != reasonRequestOwnerGone && entry.Reason != reasonMigrationOutcomeUnknown
 }
 
-// dead reports whether the entry's request never ran: refused, or shown
+// neverRan reports whether the entry's request never ran: refused, or shown
 // absent before any status acknowledged it. It counts toward no cap.
-func (entry dispatchEntry) dead() bool {
+func (entry dispatchEntry) neverRan() bool {
 	return entry.Phase == dispatchFailed && (entry.Reason == reasonRequestNotAcknowledged || entry.Reason == reasonRequestRefused)
 }
 
-// charged reports whether e counts toward its beneficiary and the hourly
+// stored reports whether the entry's request reached its owner.
+func (entry dispatchEntry) stored() bool {
+	return entry.Phase != dispatchPrepared && entry.Reason != reasonRequestRefused
+}
+
+// storedAt is when the entry's request was last written to its owner.
+func (entry dispatchEntry) storedAt() time.Time {
+	if entry.LastAttempt != nil {
+		return *entry.LastAttempt
+	}
+	return entry.CreatedAt
+}
+
+// charged reports whether entry counts toward its beneficiary and the hourly
 // budget: its request may have been written, or still may be. Only a final
 // refusal, or an end without any attempt, releases it.
 func (entry dispatchEntry) charged() bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +19,7 @@ import (
 func requestsOn(t *testing.T, cl client.Client, name string) map[string]string {
 	t.Helper()
 	var owner v1beta1.InferenceService
-	if err := cl.Get(context.Background(), client.ObjectKey{Namespace: "prod", Name: name}, &owner); err != nil {
-		t.Fatal(err)
-	}
+	getObject(t, cl, "prod", name, &owner)
 	out := map[string]string{}
 	for k, v := range owner.Annotations {
 		if id, ok := strings.CutPrefix(k, migrationRequestPrefix); ok {
@@ -37,38 +36,38 @@ func requestsOn(t *testing.T, cl client.Client, name string) map[string]string {
 func TestAReplacedReplicaKeepsALiveRequestCharged(t *testing.T) {
 	for _, lost := range []bool{false, true} {
 		t.Run(fmt.Sprintf("write record lost=%t", lost), func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-			cfg.Policies.DomainDefragmentation.MaxInFlight = 1
-			now := testNow
-			d.Now = func() time.Time { return now }
+			f := newDomainCase(t, "b")
+			f.cfg.Policies.DomainDefragmentation.MaxInFlight = 1
 			if lost {
-				cl.failJournalAt = 3
+				f.cl.failSubmissionCheckpoint()
 			}
-			clockedPass(t, d, cfg, a, &now, 0, moves[0])
-			cl.failJournalAt = 0
-			id := onlyJournalEntry(t, cl.Client).UUID
-			ctx := context.Background()
-			var ir v1beta1.InferenceReplica
-			if err := cl.Client.Get(ctx, client.ObjectKey{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
-				t.Fatal(err)
+			f.runPlanAt(t, 0, f.moves[0])
+			f.cl.clearFaults()
+			first := onlyJournalEntry(t, f.cl.Client)
+			wantPhase := dispatchSubmitted
+			if lost {
+				wantPhase = dispatchPrepared
 			}
-			if err := cl.Client.Delete(ctx, &ir); err != nil {
-				t.Fatal(err)
+			if first.Phase != wantPhase || first.LastAttempt == nil {
+				t.Fatalf("fixture: entry = %+v, want phase %s with LastAttempt", first, wantPhase)
 			}
-			ir.UID, ir.ResourceVersion = "replacement-replica", ""
-			if err := cl.Client.Create(ctx, &ir); err != nil {
-				t.Fatal(err)
+			if reqs := requestsOn(t, f.cl.Client, "a"); !maps.Equal(reqs, map[string]string{first.UUID: first.Payload}) {
+				t.Fatalf("fixture: requests = %v, want %s stored", reqs, first.UUID)
 			}
-			recordStatus(t, cl.Client, id, v1beta1.MigrationPhaseAccepted, now)
-			removeRequest(t, cl.Client, "a", id)
+			id := first.UUID
+			replaceReplica(t, f.cl.Client, "replacement-replica", true)
+			recordStatus(t, f.cl.Client, id, v1beta1.MigrationPhaseAccepted, f.now)
+			removeRequest(t, f.cl.Client, "a", id)
 
-			a = &Arbiter{Ledger: NewLedger()}
-			clockedPass(t, d, cfg, a, &now, 10*time.Minute)
-			if e := onlyJournalEntry(t, cl.Client); e.Phase != dispatchAcknowledged {
+			f.leader = &Arbiter{Ledger: NewLedger()}
+			f.runPlanAt(t, 10*time.Minute)
+			if e := onlyJournalEntry(t, f.cl.Client); e.Phase != dispatchAcknowledged {
 				t.Fatalf("entry = %+v, want it acknowledged on the replacement", e)
 			}
-			if got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 16*time.Minute, moves[1]), "prod/b"); got.DispatchStatus == "submitted" || cl.patches != 1 {
-				t.Fatalf("other workload: %+v patches=%d, want it withheld under a cap of one", got, cl.patches)
+			got := decisionFor(t, f.runPlanAt(t, 16*time.Minute, f.moves[1]), "prod/b")
+			requireRejectedOrWithheld(t, got, RejectInFlightCap)
+			if f.cl.patches != 1 {
+				t.Fatalf("patches = %d, want 1", f.cl.patches)
 			}
 		})
 	}
@@ -80,26 +79,25 @@ func TestAReplacedReplicaKeepsALiveRequestCharged(t *testing.T) {
 // the lossless read before the write sees the pending request.
 func TestAPendingRequestHoldsItsWorkloadOnALaggingCache(t *testing.T) {
 	ctx := context.Background()
-	d, cl, _, moves, cfg, a := domainMovesFixture(t)
-	d.CacheReader = frozenCache(t, cl.Client)
-	cfg.PerNodeCooldownMinutes, cfg.PerWorkloadCooldownMinutes = 1, 1
-	now := testNow
-	d.Now = func() time.Time { return now }
-	clockedPass(t, d, cfg, a, &now, 0, evacuations(d, moves)[0])
-	first := onlyJournalEntry(t, cl.Client)
-	clockedPass(t, d, cfg, a, &now, 2*time.Minute)
-	now = testNow.Add(3*time.Minute + time.Second)
-	cached, err := d.unsimulatedObservation(ctx, cfg)
+	f := newDomainCase(t)
+	f.d.CacheReader = frozenCache(t, f.cl.Client)
+	f.cfg.PerNodeCooldownMinutes, f.cfg.PerWorkloadCooldownMinutes = 1, 1
+	f.d.Simulator = feasibleSimulator(nil)
+	f.runPlanAt(t, 0, evacuationOf(f.moves[0], policy.ReasonNodeMaintenance))
+	first := onlyJournalEntry(t, f.cl.Client)
+	f.runPlanAt(t, 2*time.Minute)
+	f.now = testNow.Add(3*time.Minute + time.Second)
+	cached, err := f.d.unsimulatedObservation(ctx, f.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cached.Workloads[first.Workload].ActiveMigrations) != 0 {
 		t.Fatal("the cache sees the pending request")
 	}
-	d.Policies = []policy.Policy{&stubPolicy{out: moves}}
-	_, ds := d.Execute(ctx, cached, moves, cfg, &Arbiter{Ledger: NewLedger()})
-	if got := decisionFor(t, ds, "prod/a"); got.DispatchStatus == "submitted" || got.DispatchReason != "WorkloadBusy" || len(requestsOn(t, cl.Client, "a")) != 1 {
-		t.Fatalf("domain move: %+v, requests %v; want it withheld WorkloadBusy beside the pending one", got, requestsOn(t, cl.Client, "a"))
+	f.d.Policies = []policy.Policy{&stubPolicy{out: f.moves}}
+	_, ds := f.d.Execute(ctx, cached, f.moves, f.cfg, &Arbiter{Ledger: NewLedger()})
+	if got := decisionFor(t, ds, "prod/a"); got.DispatchStatus == "submitted" || got.DispatchReason != "WorkloadBusy" || len(requestsOn(t, f.cl.Client, "a")) != 1 {
+		t.Fatalf("domain move: %+v, requests %v; want it withheld WorkloadBusy beside the pending one", got, requestsOn(t, f.cl.Client, "a"))
 	}
 }
 
@@ -121,30 +119,35 @@ func (c *deferredPatch) Patch(_ context.Context, o client.Object, p client.Patch
 // workload, so a move planned again is not requested beside it.
 func TestALateWriteOfAnAbandonedRequestHoldsItsWorkload(t *testing.T) {
 	ctx := context.Background()
-	d, cl, _, moves, cfg, a := domainMovesFixture(t)
-	d.CacheReader = frozenCache(t, cl.Client)
-	now := testNow
-	d.Now = func() time.Time { return now }
-	pending := &deferredPatch{Client: cl}
-	d.Client = pending
-	clockedPass(t, d, cfg, a, &now, 0, moves[0])
-	d.Client = cl
-	clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, 10*time.Minute)
-	if j := loadedJournal(t, cl.Client); len(j.Entries) != 0 {
+	f := newDomainCase(t)
+	f.d.CacheReader = frozenCache(t, f.cl.Client)
+	pending := &deferredPatch{Client: f.cl}
+	f.d.Client = pending
+	f.runPlanAt(t, 0, f.moves[0])
+	abandoned := onlyJournalEntry(t, f.cl.Client)
+	f.d.Client = f.cl
+	f.leader = &Arbiter{Ledger: NewLedger()}
+	f.runPlanAt(t, 10*time.Minute)
+	if j := loadedJournal(t, f.cl.Client); len(j.Entries) != 0 {
 		t.Fatalf("journal %+v, want the entry abandoned", j.Entries)
 	}
-	if err := cl.Client.Patch(ctx, pending.obj, pending.patch); err != nil {
+	if err := f.cl.Client.Patch(ctx, pending.obj, pending.patch); err != nil {
 		t.Fatalf("late write: %v", err)
 	}
-	now = now.Add(time.Second)
-	cached, err := d.unsimulatedObservation(ctx, cfg)
+	f.now = f.now.Add(time.Second)
+	cached, err := f.d.unsimulatedObservation(ctx, f.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.Policies = []policy.Policy{&stubPolicy{out: moves}}
-	_, ds := d.Execute(ctx, cached, moves, cfg, &Arbiter{Ledger: NewLedger()})
-	if got := decisionFor(t, ds, "prod/a"); got.DispatchStatus == "submitted" || len(requestsOn(t, cl.Client, "a")) != 1 {
-		t.Fatalf("move planned again: %+v, requests %v; want no second request", got, requestsOn(t, cl.Client, "a"))
+	f.d.Policies = []policy.Policy{&stubPolicy{out: f.moves}}
+	_, ds := f.d.Execute(ctx, cached, f.moves, f.cfg, &Arbiter{Ledger: NewLedger()})
+	requireWithheld(t, decisionFor(t, ds, "prod/a"), RejectWorkloadBusy)
+	want := map[string]string{abandoned.UUID: abandoned.Payload}
+	if reqs := requestsOn(t, f.cl.Client, "a"); !maps.Equal(reqs, want) {
+		t.Fatalf("requests = %v, want %v", reqs, want)
+	}
+	if j := loadedJournal(t, f.cl.Client); len(j.Entries) != 0 {
+		t.Fatalf("journal = %+v, want no new entry", j.Entries)
 	}
 }
 

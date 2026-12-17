@@ -1036,11 +1036,20 @@ func TestRunOnceReportsADomainMoveAndRequestsNothing(t *testing.T) {
 	for _, mode := range []string{config.ModeRecommendOnly, config.ModeExecute} {
 		t.Run(mode, func(t *testing.T) {
 			loop, reporter, cl := domainMoveLoop(t, mode, &domaindefrag.Policy{})
+			now := testNow
+			loop.Now = func() time.Time { return now }
 			loop.RunOnce(context.Background())
 
-			got := readSchedulingRecommendation(t, reporter)
-			if got.Outcome != OutcomeAdvisory || got.AdvisoryReason != policy.AdvisoryDomainMovePlanned {
-				t.Fatalf("recommendation = %+v, want the planned move reported as an advisory", got)
+			doc := readCycleRecord(t, reporter.Client)
+			if !doc.Timestamp.Equal(now) {
+				t.Fatalf("first pass timestamp = %v, want %v", doc.Timestamp, now)
+			}
+			if len(doc.Recommendations) != 1 {
+				t.Fatalf("first pass recommendations = %+v, want 1", doc.Recommendations)
+			}
+			first := doc.Recommendations[0]
+			if first.Outcome != OutcomeAdvisory || first.AdvisoryReason != policy.AdvisoryDomainMovePlanned {
+				t.Fatalf("recommendation = %+v, want the planned move reported as an advisory", first)
 			}
 			if cl.patches != 0 || cl.journalWrites != 0 {
 				t.Fatalf("%d InferenceService patches and %d journal writes, want none", cl.patches, cl.journalWrites)
@@ -1052,17 +1061,34 @@ func TestRunOnceReportsADomainMoveAndRequestsNothing(t *testing.T) {
 				t.Fatalf("events = %q, want %q", events, want)
 			}
 
-			// The move stays in the plan: no new Event.
+			// The move stays in the plan: same row with the second pass's
+			// timestamp, no new Event, and no owner write.
+			now = testNow.Add(time.Second)
 			loop.RunOnce(context.Background())
+			doc = readCycleRecord(t, reporter.Client)
+			if !doc.Timestamp.Equal(now) {
+				t.Fatalf("second pass timestamp = %v, want %v", doc.Timestamp, now)
+			}
+			if len(doc.Recommendations) != 1 {
+				t.Fatalf("second pass recommendations = %+v, want 1", doc.Recommendations)
+			}
+			second := doc.Recommendations[0]
+			if second.Workload != first.Workload || second.Instance != first.Instance || second.FromNode != first.FromNode ||
+				second.Outcome != OutcomeAdvisory || second.AdvisoryReason != policy.AdvisoryDomainMovePlanned {
+				t.Fatalf("second pass recommendation = %+v, want same move as %+v", second, first)
+			}
 			if events := drainEvents(recorder); hasEvent(events, "DomainMovePlanned") {
 				t.Fatalf("second pass events = %q, want no new Event for the same move", events)
+			}
+			if cl.patches != 0 || cl.journalWrites != 0 {
+				t.Fatalf("second pass: %d patches and %d journal writes, want none", cl.patches, cl.journalWrites)
 			}
 		})
 	}
 }
 
-// executableDomainMoves is the domain defragmentation policy with its moves
-// marked executable.
+// executableDomainMoves marks domain defragmentation candidates executable and
+// attaches domainMoveLoopGang as their waiting beneficiary.
 type executableDomainMoves struct{ domaindefrag.Policy }
 
 // domainMoveLoopGang is the waiting gang domainMoveLoop's world holds, which
@@ -1077,9 +1103,9 @@ func (p *executableDomainMoves) Evaluate(snap *snapshot.ClusterSnapshot, cfg *co
 	return out
 }
 
-// TestRunOnceRequestsADomainMoveMarkedExecutable is the control for the test
-// above. The dispatcher requests the same move once it is marked executable,
-// so only the advisory mark keeps the policy's moves from being requested.
+// TestRunOnceRequestsADomainMoveMarkedExecutable is the control for
+// TestRunOnceReportsADomainMoveAndRequestsNothing: once a move is marked
+// executable with domainMoveLoopGang as its beneficiary, RunOnce submits it.
 func TestRunOnceRequestsADomainMoveMarkedExecutable(t *testing.T) {
 	loop, _, cl := domainMoveLoop(t, config.ModeExecute, &executableDomainMoves{})
 	loop.RunOnce(context.Background())

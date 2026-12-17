@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/google/uuid"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -160,8 +161,11 @@ func TestDispatchPayloadWritesVersion2ForARequiredTargetOrATimeout(t *testing.T)
 			}
 			// A retried or reported journal entry keeps the target and timeout.
 			got := entryCandidate(e)
-			if !reflect.DeepEqual(got.RequiredTarget, tc.c.RequiredTarget) || got.PlacementTimeout != tc.c.PlacementTimeout {
-				t.Fatalf("journal entry maps to target %+v, timeout %s; want %+v, %s", got.RequiredTarget, got.PlacementTimeout, tc.c.RequiredTarget, tc.c.PlacementTimeout)
+			if diff := cmp.Diff(tc.c.RequiredTarget, got.RequiredTarget); diff != "" {
+				t.Errorf("required target (-want +got):\n%s", diff)
+			}
+			if got.PlacementTimeout != tc.c.PlacementTimeout {
+				t.Errorf("placement timeout = %s, want %s", got.PlacementTimeout, tc.c.PlacementTimeout)
 			}
 		})
 	}

@@ -27,10 +27,7 @@ func (d *Dispatcher) reconcileDispatches(ctx context.Context, j *dispatchJournal
 		rec := was
 		d.reconcileDispatch(ctx, e, &rec)
 		if !reflect.DeepEqual(was, rec) {
-			if j.records == nil {
-				j.records = newDispatchRecords()
-			}
-			j.records.Requests[e.UUID] = rec
+			j.setRecord(e.UUID, rec)
 		}
 		// A domain defragmentation move backs off only its own kind
 		// (domainBackoffUntil).
@@ -61,17 +58,17 @@ func breakerOutcome(e dispatchEntry) (success, counts bool) {
 	return false, false
 }
 
-// requestEvidence is what reads show of a request on its owner.
-type requestEvidence int
+// requestPresence is what reads show of a request on its owner.
+type requestPresence int
 
 const (
-	// evidenceUnknown: no read shows whether the request is there.
-	evidenceUnknown requestEvidence = iota
-	// evidencePresent: its annotation is on its owner.
-	evidencePresent
-	// evidenceAbsent: definitive reads show no annotation and no status of
+	// presenceUnknown: no read shows whether the request is there.
+	presenceUnknown requestPresence = iota
+	// presencePresent: its annotation is on its owner.
+	presencePresent
+	// presenceAbsent: definitive reads show no annotation and no status of
 	// it, so it cannot run.
-	evidenceAbsent
+	presenceAbsent
 )
 
 // reconcileDispatch reconciles entry e with what reads show of its request,
@@ -80,31 +77,30 @@ func (d *Dispatcher) reconcileDispatch(ctx context.Context, e *dispatchEntry, re
 	var owner v1beta1.InferenceService
 	if err := d.Reader.Get(ctx, e.Workload, &owner); err != nil || owner.UID != e.WorkloadUID {
 		// A request lives and ends with the object it was written to.
-		evidence := evidenceUnknown
+		presence := presenceUnknown
 		if err == nil || apierrors.IsNotFound(err) {
-			evidence = evidenceAbsent
+			presence = presenceAbsent
 		}
-		if evidence == evidenceAbsent && e.AcknowledgedAt != nil && d.replicaGone(ctx, e) {
+		if presence == presenceAbsent && e.AcknowledgedAt != nil && d.replicaGone(ctx, e) {
 			now := d.now()
 			e.Phase, e.Reason, e.CompletedAt = dispatchFailed, reasonRequestOwnerGone, &now
 			return
 		}
-		d.stallOrEnd(e, reasonOwnerUnavailable, evidence)
+		d.stallOrEnd(e, reasonOwnerUnavailable, presence)
 		return
 	}
 	got := d.requestRows(ctx, &owner, e)
-	rows, stall := got.rows, got.stall
 	if !got.definitive {
-		d.stallOrEnd(e, stall, evidenceUnknown)
+		d.stallOrEnd(e, got.stall, presenceUnknown)
 		return
 	}
-	if len(rows) > 1 {
+	if len(got.rows) > 1 {
 		d.stallAfterDeadline(e, reasonMigrationStatusInvalid)
 		return
 	}
-	if len(rows) == 1 {
-		rec.Replica = got.carriers[0]
-		d.observeStatus(e, rec, &rows[0])
+	if len(got.rows) == 1 {
+		rec.Replica = got.rows[0].replica
+		d.observeStatus(e, rec, &got.rows[0].status)
 		return
 	}
 	retired := v1beta1.ServiceRoles(&owner.Spec).View(e.Component) == nil
@@ -128,12 +124,12 @@ func (d *Dispatcher) reconcileDispatch(ctx context.Context, e *dispatchEntry, re
 		// The consumer may have taken the request on the replica it was
 		// written for, and import it on a replacement: no row there shows
 		// it absent only once the replacement has settled.
-		evidence := evidenceAbsent
+		presence := presenceAbsent
 		d.noteReplacements(e, rec, got.view)
 		if !d.importSettled(e, rec, got.view, retired) {
-			evidence = evidenceUnknown
+			presence = presenceUnknown
 		}
-		d.stallOrEnd(e, stall, evidence)
+		d.stallOrEnd(e, got.stall, presence)
 		return
 	}
 	if payload != e.Payload {
@@ -145,7 +141,7 @@ func (d *Dispatcher) reconcileDispatch(ctx context.Context, e *dispatchEntry, re
 		e.Phase = dispatchSubmitted
 		e.Reason = reasonRequestAnnotationObserved
 	}
-	d.stallOrEnd(e, stall, evidencePresent)
+	d.stallOrEnd(e, got.stall, presencePresent)
 }
 
 // replicaView is what a definitive read of a request's replicas showed: the
@@ -170,13 +166,18 @@ func (v replicaView) key() string {
 	return strings.Join(names, ",")
 }
 
+// observedMigration pairs a migration status row with the replica carrying it.
+type observedMigration struct {
+	status  v1beta1.MigrationStatus
+	replica types.UID
+}
+
 // requestReading is what reads of a request's replicas show.
 type requestReading struct {
-	// rows are the request's migration status rows, carriers the replica each
-	// row is on, and view the replicas read.
-	rows     []v1beta1.MigrationStatus
-	carriers []types.UID
-	view     replicaView
+	// rows are the request's migration status rows with the replica each is on,
+	// and view the replicas read.
+	rows []observedMigration
+	view replicaView
 	// definitive is false when the reads cannot show the request absent;
 	// stall names why the entry would stall.
 	definitive bool
@@ -189,8 +190,8 @@ type requestReading struct {
 func (d *Dispatcher) requestRows(ctx context.Context, owner *v1beta1.InferenceService, e *dispatchEntry) requestReading {
 	var got requestReading
 	read := func(r *v1beta1.InferenceReplica) {
-		for _, row := range requestStatusRows(r, e.UUID) {
-			got.rows, got.carriers = append(got.rows, row), append(got.carriers, r.UID)
+		for _, status := range requestStatusRows(r, e.UUID) {
+			got.rows = append(got.rows, observedMigration{status: status, replica: r.UID})
 		}
 		got.view.add(r)
 	}
@@ -266,7 +267,7 @@ func (d *Dispatcher) noteReplacements(e *dispatchEntry, rec *requestRecord, view
 func (d *Dispatcher) replicaGone(ctx context.Context, e *dispatchEntry) bool {
 	var ir v1beta1.InferenceReplica
 	err := d.Reader.Get(ctx, types.NamespacedName{Namespace: e.Workload.Namespace, Name: e.IRName}, &ir)
-	return apierrors.IsNotFound(err) || err == nil && ir.UID != e.IRUID
+	return apierrors.IsNotFound(err) || (err == nil && ir.UID != e.IRUID)
 }
 
 func controlledBy(ir *v1beta1.InferenceReplica, owner *v1beta1.InferenceService) bool {
@@ -330,7 +331,7 @@ func (d *Dispatcher) observeStatus(e *dispatchEntry, rec *requestRecord, m *v1be
 	case v1beta1.MigrationPhaseAccepted, v1beta1.MigrationPhaseSurgePending, v1beta1.MigrationPhaseSurgeReady, v1beta1.MigrationPhaseDraining:
 		// The consumer clears the deadline while the Component is paused.
 		paused := m.Deadline.IsZero()
-		if !paused && !m.Deadline.After(m.StartedAt.Time) || m.CompletedAt != nil {
+		if (!paused && !m.Deadline.After(m.StartedAt.Time)) || m.CompletedAt != nil {
 			d.stallAfterDeadline(e, reasonMigrationStatusInvalid)
 			return
 		}
@@ -352,18 +353,18 @@ func (d *Dispatcher) observeStatus(e *dispatchEntry, rec *requestRecord, m *v1be
 }
 
 func sameTime(a, b *time.Time) bool {
-	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
+	return (a == nil && b == nil) || (a != nil && b != nil && a.Equal(*b))
 }
 
-// acknowledge records, once, when the consumer started e's request.
-func (e *dispatchEntry) acknowledge(started time.Time) {
-	if e.AcknowledgedAt != nil {
+// acknowledge records, once, when the consumer started entry's request.
+func (entry *dispatchEntry) acknowledge(started time.Time) {
+	if entry.AcknowledgedAt != nil {
 		return
 	}
-	if started.Before(e.CreatedAt) {
-		started = e.CreatedAt
+	if started.Before(entry.CreatedAt) {
+		started = entry.CreatedAt
 	}
-	e.AcknowledgedAt = &started
+	entry.AcknowledgedAt = &started
 }
 
 // stallOrEnd times out an entry whose request shows no progress: a request
@@ -371,18 +372,18 @@ func (e *dispatchEntry) acknowledge(started time.Time) {
 // and a request not acknowledged in time stays charged while it can still
 // run, stalled as AcknowledgementTimeout, and fails as RequestNotAcknowledged
 // once reads show it absent.
-func (d *Dispatcher) stallOrEnd(e *dispatchEntry, reason string, evidence requestEvidence) {
+func (d *Dispatcher) stallOrEnd(e *dispatchEntry, reason string, presence requestPresence) {
 	now := d.now()
 	switch {
 	case e.Phase == dispatchPrepared:
 		// Nothing acknowledges a request never seen submitted. It is abandoned
 		// once none of its writes can be in effect: none was made, or it is absent.
-		if (evidence == evidenceAbsent || e.LastAttempt == nil) && e.abandonable(now) {
+		if (presence == presenceAbsent || e.LastAttempt == nil) && e.abandonable(now) {
 			e.Phase, e.Reason, e.CompletedAt = dispatchAbandoned, reasonSubmissionAbandoned, &now
 		}
-	case evidence == evidenceUnknown || e.AcknowledgedAt != nil || now.Sub(e.storedAt()) < d.Options.AcknowledgementTimeout:
+	case presence == presenceUnknown || e.AcknowledgedAt != nil || now.Sub(e.storedAt()) < d.Options.AcknowledgementTimeout:
 		d.stallAfterDeadline(e, reason)
-	case evidence == evidenceAbsent:
+	case presence == presenceAbsent:
 		// The consumer did not take a request it never acknowledged: a
 		// consumer without version 2 rejects such a request and writes no
 		// status. The request ends as a failed move.
@@ -399,43 +400,47 @@ func (d *Dispatcher) stallAfterDeadline(e *dispatchEntry, reason string) {
 	}
 }
 
+// sameAttempt reports whether entry e is still prepared at attempt time at.
+func sameAttempt(e dispatchEntry, at *time.Time) bool {
+	return e.Phase == dispatchPrepared && sameTime(e.LastAttempt, at)
+}
+
 // attemptDispatch writes the request of entry want, if the journal still holds
 // it prepared with the same attempt time: an entry another leader tried or
 // ended meanwhile is reported as the journal holds it, and one it removed is
 // reported as want was, abandoned.
-func (d *Dispatcher) attemptDispatch(ctx context.Context, p *lanePass, want dispatchEntry, proof dispatchEvidence) dispatchEntry {
-	cm, j, cfg, arbiter := p.cm, p.j, p.cfg, p.arbiter
-	index := slices.IndexFunc(j.Entries, func(e dispatchEntry) bool { return e.UUID == want.UUID })
+func (d *Dispatcher) attemptDispatch(ctx context.Context, p *lanePass, want dispatchEntry, evidence dispatchEvidence) dispatchEntry {
+	index := slices.IndexFunc(p.j.Entries, func(e dispatchEntry) bool { return e.UUID == want.UUID })
 	if index < 0 {
 		want.Phase, want.Reason = dispatchAbandoned, reasonEntryChanged
 		return want
 	}
-	e := j.Entries[index]
-	if e.Phase != dispatchPrepared || !sameTime(e.LastAttempt, want.LastAttempt) {
+	e := p.j.Entries[index]
+	if !sameAttempt(e, want.LastAttempt) {
 		return e
 	}
-	if err := d.executionEnabled(ctx, cfg); err != nil {
-		e.Reason = err.Error()
+	if reason := d.executionGate(ctx, p.cfg); reason != "" {
+		e.Reason = reason
 		return e
 	}
 	// Check owner RV after the journal roundtrip too, so the actual patch is
 	// conditioned on the same source object that passed final preflight.
 	var owner v1beta1.InferenceService
-	if err := d.Reader.Get(ctx, e.Workload, &owner); err != nil || owner.UID != proof.owner.UID || owner.ResourceVersion != proof.owner.ResourceVersion {
+	if err := d.Reader.Get(ctx, e.Workload, &owner); err != nil || owner.UID != evidence.owner.UID || owner.ResourceVersion != evidence.owner.ResourceVersion {
 		e.Reason = reasonOwnerChanged
 		return e
 	}
 	now := d.now()
 	e.LastAttempt = &now
 	e.Reason = reasonSubmissionPrepared
-	j.Entries[index] = e
-	j.settle(now)
-	if err := d.saveJournal(ctx, cm, j); err != nil {
+	p.j.Entries[index] = e
+	p.j.syncRecords(now)
+	if err := d.saveJournal(ctx, p.cm, p.j); err != nil {
 		e.Reason = reasonJournalUnavailable
 		return e
 	}
-	if err := d.executionEnabled(ctx, cfg); err != nil {
-		e.Reason = err.Error()
+	if reason := d.executionGate(ctx, p.cfg); reason != "" {
+		e.Reason = reason
 		return e
 	}
 	err := submitDispatch(ctx, d.Client, &owner, e)
@@ -454,32 +459,29 @@ func (d *Dispatcher) attemptDispatch(ctx context.Context, p *lanePass, want disp
 	// Reconciliation reads the actual annotation/status before considering retry.
 	// The response is merged only into the state this attempt left: an entry
 	// another leader advanced meanwhile is never moved back.
-	fresh, state, loadErr := d.loadJournal(ctx)
+	cm, j, loadErr := d.loadJournal(ctx)
 	if loadErr != nil {
 		return e
 	}
-	i := slices.IndexFunc(state.Entries, func(s dispatchEntry) bool { return s.UUID == e.UUID })
-	if i < 0 || state.Entries[i].Phase != dispatchPrepared || state.Entries[i].LastAttempt == nil || !state.Entries[i].LastAttempt.Equal(now) {
+	i := slices.IndexFunc(j.Entries, func(s dispatchEntry) bool { return s.UUID == e.UUID })
+	if i < 0 || !sameAttempt(j.Entries[i], &now) {
 		return e
 	}
-	state.Entries[i] = e
-	state.settle(d.now())
-	if e.Reason != reasonRequestRefused || arbiter.Ledger == nil {
-		if saveErr := d.saveJournal(ctx, fresh, state); saveErr != nil && e.Reason != reasonRequestRefused {
+	j.Entries[i] = e
+	j.syncRecords(d.now())
+	if e.Reason != reasonRequestRefused {
+		if d.saveJournal(ctx, cm, j) != nil {
 			e.Reason = reasonSubmissionJournalUncertain
 		}
 		return e
 	}
 	// A refused request is a failed move of its kind: it counts toward its
-	// breaker and backs its kind off.
-	if !j.domain(e) {
+	// breaker and backs its kind off. The refusal is final whether or not
+	// this write records it.
+	if p.arbiter.Ledger != nil && !p.j.domain(e) {
 		until := now.Add(d.Options.FailureBackoff)
-		state.BackoffUntil = &until
+		j.BackoffUntil = &until
 	}
-	breaker, domainBreaker := countOutcomes(state, arbiter.Ledger, []dispatchEntry{e}, now)
-	if d.saveJournalWithBreakers(ctx, fresh, state, breaker, domainBreaker) == nil {
-		arbiter.Ledger.setBreaker(breaker)
-		arbiter.Ledger.domainBreaker = domainBreaker
-	}
+	_ = d.saveCounted(ctx, cm, j, p.arbiter.Ledger, []dispatchEntry{e}, now)
 	return e
 }

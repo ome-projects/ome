@@ -3,8 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +17,21 @@ import (
 	"sigs.k8s.io/ome/pkg/alfred/policy/domaindefrag"
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
+
+// failAttemptWrite fails the journal update that records a new intent's write
+// attempt: the entry stays prepared with LastAttempt nil and nothing written.
+func (c *dispatchClient) failAttemptWrite() { c.failJournalAt = c.journalWrites + 2 }
+
+// failSubmissionCheckpoint fails the journal update that records a new intent's
+// completed owner patch: the annotation is stored while the entry stays prepared.
+func (c *dispatchClient) failSubmissionCheckpoint() { c.failJournalAt = c.journalWrites + 3 }
+
+// failRetryCheckpoint fails the journal update that records a retried entry's
+// completed owner patch: the annotation is stored while the entry stays prepared.
+func (c *dispatchClient) failRetryCheckpoint() { c.failJournalAt = c.journalWrites + 2 }
+
+// clearFaults clears injected journal and patch failures on the client.
+func (c *dispatchClient) clearFaults() { c.failJournalAt, c.failBeforeApply = 0, false }
 
 // abandonRig runs the dispatcher over the prediction fixture on a clock the
 // test moves. Its one policy plans the candidates of each pass.
@@ -61,91 +76,62 @@ func (r *abandonRig) pass(cs ...policy.Candidate) []Decision {
 
 func (r *abandonRig) journal() *dispatchJournal {
 	r.t.Helper()
-	_, j, err := loadDispatchJournal(context.Background(), r.cl.Client, "ome")
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return j
+	return loadedJournal(r.t, r.cl.Client)
 }
 
-// entry is the journal entry id. An entry that left the journal without its
-// request stored, as an abandoned one does, is returned in phase
-// dispatchAbandoned, completed when it left.
+// entry returns the retained journal entry id.
 func (r *abandonRig) entry(id string) dispatchEntry {
 	r.t.Helper()
+	return journalEntry(r.t, r.cl.Client, id)
+}
+
+// assertAbandoned checks that id was reported abandoned in ds, removed from the
+// journal entries, and recorded as having departed without being stored.
+func (r *abandonRig) assertAbandoned(ds []Decision, id string) {
+	r.t.Helper()
+	row := decisionOf(r.t, ds, domaindefrag.PolicyName)
+	if row.RequestUUID != id || row.DispatchStatus != dispatchAbandoned {
+		r.t.Fatalf("abandonment = %s %s, want %s %s", row.RequestUUID, brief(row), id, dispatchAbandoned)
+	}
+	if row.DispatchReason != "SubmissionAbandoned" {
+		r.t.Fatalf("reason = %s, want SubmissionAbandoned", row.DispatchReason)
+	}
 	j := r.journal()
-	for _, e := range j.Entries {
-		if e.UUID == id {
-			return e
-		}
+	if slices.ContainsFunc(j.Entries, func(e dispatchEntry) bool { return e.UUID == id }) {
+		r.t.Fatalf("abandoned entry %s retained in journal", id)
 	}
-	if rec, ok := j.records.Requests[id]; ok && rec.Left != nil && rec.Stored == nil {
-		return dispatchEntry{UUID: id, Phase: dispatchAbandoned, CompletedAt: rec.Left}
+	rec, ok := j.records.Requests[id]
+	if !ok || rec.Left == nil || !rec.Left.Equal(r.now) {
+		r.t.Fatalf("departure record = %+v (present=%t), want Left=%v", rec, ok, r.now)
 	}
-	r.t.Fatalf("no journal entry or record %s", id)
-	return dispatchEntry{}
+	if rec.Stored != nil {
+		r.t.Fatalf("stored = %v, want nil", rec.Stored)
+	}
 }
 
 // only is the journal's one entry.
 func (r *abandonRig) only() dispatchEntry {
 	r.t.Helper()
-	j := r.journal()
-	if len(j.Entries) != 1 {
-		r.t.Fatalf("journal entries = %+v, want one", j.Entries)
-	}
-	return j.Entries[0]
+	return onlyJournalEntry(r.t, r.cl.Client)
 }
 
-// requests lists the UUIDs of the migration requests on prod/a.
+// requests lists the sorted UUIDs of the migration requests on prod/a.
 func (r *abandonRig) requests() []string {
 	r.t.Helper()
-	var ids []string
-	for key := range r.owner().Annotations {
-		if id, ok := strings.CutPrefix(key, migrationRequestPrefix); ok {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
-	return ids
-}
-
-func (r *abandonRig) owner() *v1beta1.InferenceService {
-	r.t.Helper()
-	owner := &v1beta1.InferenceService{}
-	if err := r.cl.Client.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: "a"}, owner); err != nil {
-		r.t.Fatal(err)
-	}
-	return owner
+	return slices.Sorted(maps.Keys(requestsOn(r.t, r.cl.Client, "a")))
 }
 
 // consume has OME remove the request annotation id, as it does once it
 // answers the request.
 func (r *abandonRig) consume(id string) {
 	r.t.Helper()
-	owner := r.owner()
-	delete(owner.Annotations, migrationRequestPrefix+id)
-	if err := r.cl.Client.Update(context.Background(), owner); err != nil {
-		r.t.Fatal(err)
-	}
+	removeRequest(r.t, r.cl.Client, "a", id)
 }
 
 // record has OME record the migration of request id in phase.
 func (r *abandonRig) record(id string, phase v1beta1.MigrationPhase) {
 	r.t.Helper()
-	var ir v1beta1.InferenceReplica
-	if err := r.cl.Client.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
-		r.t.Fatal(err)
-	}
-	m := v1beta1.MigrationStatus{RequestUUID: id, Trigger: v1beta1.MigrationTriggerManual, SourceInstance: 0, FromNode: "source",
-		Phase: phase, StartedAt: metav1.NewTime(testNow), Deadline: metav1.NewTime(testNow.Add(2 * time.Hour))}
-	if phase.Terminal() {
-		done := metav1.NewTime(r.now)
-		m.CompletedAt = &done
-	}
-	ir.Status.Migrations = []v1beta1.MigrationStatus{m}
-	if err := r.cl.Client.Update(context.Background(), &ir); err != nil {
-		r.t.Fatal(err)
-	}
+	recordStatus(r.t, r.cl.Client, id, phase, r.now)
 }
 
 // ownerReads fails every read of an InferenceService while fail is set.
@@ -173,12 +159,11 @@ func decisionOf(t *testing.T, ds []Decision, name string) Decision {
 	return Decision{}
 }
 
-// TestAPreparedRequestNoLongerWedgesDispatch follows a domain move whose
-// write never reached the API server, after which its policy stopped planning
-// it, so its retry cannot pass. Such an entry used to hold the serial gate
-// forever, evacuations included. It is now abandoned ten minutes after its
-// write attempt: kept for the record, never retried, and holding nothing.
-func TestAPreparedRequestNoLongerWedgesDispatch(t *testing.T) {
+// TestAbandonedDomainRequestReleasesEvacuationNextPass follows a domain move
+// whose write failed before applying and whose policy then stopped planning it.
+// It holds its workload until abandoned after dispatchAbandonTimeout, releasing
+// the workload's evacuation on the next pass with no migration outcome recorded.
+func TestAbandonedDomainRequestReleasesEvacuationNextPass(t *testing.T) {
 	r := newAbandonRig(t)
 	r.cl.failBeforeApply = true
 	r.pass(r.move)
@@ -205,12 +190,7 @@ func TestAPreparedRequestNoLongerWedgesDispatch(t *testing.T) {
 
 	r.now = testNow.Add(dispatchAbandonTimeout)
 	ds = r.pass(r.evacuation)
-	if e := r.entry(stale.UUID); e.Phase != dispatchAbandoned || !e.CompletedAt.Equal(r.now) {
-		t.Fatalf("entry = %+v, want it abandoned now", e)
-	}
-	if row := decisionOf(t, ds, domaindefrag.PolicyName); row.DispatchStatus != dispatchAbandoned || row.DispatchReason != "SubmissionAbandoned" || row.RequestUUID != stale.UUID {
-		t.Fatalf("journal row = %+v, want the abandoned request", row)
-	}
+	r.assertAbandoned(ds, stale.UUID)
 	// The domain entry is read after the evacuations of the pass, so its
 	// workload's evacuation goes out in the next pass.
 	if got = decisionOf(t, ds, "nodehealth"); got.DispatchReason != "WorkloadBusy" {
@@ -221,18 +201,23 @@ func TestAPreparedRequestNoLongerWedgesDispatch(t *testing.T) {
 	if got.DispatchStatus != "submitted" || !slices.Equal(r.requests(), []string{got.RequestUUID}) {
 		t.Fatalf("evacuation = %+v, requests %v: want the evacuation requested, and only it", got, r.requests())
 	}
-	if outcomes := r.arbiter.Ledger.breaker().outcomes; len(outcomes) != 0 || r.journal().BackoffUntil != nil {
-		t.Fatalf("breaker %v, backoff %v: an abandoned entry is no migration outcome", outcomes, r.journal().BackoffUntil)
+	assertBreakerOutcomes(t, r.arbiter.Ledger, nil, nil)
+	if r.journal().BackoffUntil != nil {
+		t.Errorf("backoff = %v, want nil", r.journal().BackoffUntil)
+	}
+	if until := domainBackoffUntil(r.journal(), r.d.Options.FailureBackoff); !until.IsZero() {
+		t.Errorf("domain backoff = %v, want zero", until)
 	}
 
 	// The domain move's record keeps its lane for a day after it left.
 	j := r.journal()
 	left := testNow.Add(dispatchAbandonTimeout)
-	if j.settle(left.Add(beneficiaryMoveWindow - time.Second)); j.records.Requests[stale.UUID].Left == nil {
+	if j.syncRecords(left.Add(beneficiaryMoveWindow - time.Second)); j.records.Requests[stale.UUID].Left == nil {
 		t.Fatal("the abandoned move's record went before a day")
 	}
-	if j.settle(left.Add(beneficiaryMoveWindow)); len(j.records.Requests) != 1 {
-		t.Fatalf("records = %v, want only the evacuation's", j.records.Requests)
+	j.syncRecords(left.Add(beneficiaryMoveWindow))
+	if _, kept := j.records.Requests[got.RequestUUID]; len(j.records.Requests) != 1 || !kept {
+		t.Fatalf("records = %v, want only evacuation %s", j.records.Requests, got.RequestUUID)
 	}
 }
 
@@ -248,21 +233,23 @@ func TestEveryCrashWindowOfASubmissionResolves(t *testing.T) {
 		name string
 		// crash ends the first pass the way a crash in this window does.
 		crash func(*dispatchClient)
+		// attempted says whether LastAttempt was recorded before the crash.
+		attempted bool
 		// written says whether the request reached the InferenceService.
 		written bool
 		// answer is what OME does with the request before Alfred looks again.
 		answer func(r *abandonRig, id string)
 		want   string
 	}{
-		{name: "after journalling, before recording a write attempt", crash: func(cl *dispatchClient) { cl.failJournalAt = 2 }, want: dispatchAbandoned},
-		{name: "after recording a write attempt, before the write applied", crash: func(cl *dispatchClient) { cl.failBeforeApply = true }, want: dispatchAbandoned},
-		{name: "after the write applied, before the journal recorded it", crash: func(cl *dispatchClient) { cl.failJournalAt = 3 }, written: true, want: dispatchStalled},
-		{name: "after the write applied, which OME then accepted", crash: func(cl *dispatchClient) { cl.failJournalAt = 3 }, written: true,
+		{name: "after journalling, before recording a write attempt", crash: (*dispatchClient).failAttemptWrite, want: dispatchAbandoned},
+		{name: "after recording a write attempt, before the write applied", crash: func(cl *dispatchClient) { cl.failBeforeApply = true }, attempted: true, want: dispatchAbandoned},
+		{name: "after the write applied, before the journal recorded it", crash: (*dispatchClient).failSubmissionCheckpoint, attempted: true, written: true, want: dispatchStalled},
+		{name: "after the write applied, which OME then accepted", crash: (*dispatchClient).failSubmissionCheckpoint, attempted: true, written: true,
 			answer: func(r *abandonRig, id string) {
 				r.consume(id)
 				r.record(id, v1beta1.MigrationPhaseAccepted)
 			}, want: dispatchAcknowledged},
-		{name: "after the write applied, which OME then rejected", crash: func(cl *dispatchClient) { cl.failJournalAt = 3 }, written: true,
+		{name: "after the write applied, which OME then rejected", crash: (*dispatchClient).failSubmissionCheckpoint, attempted: true, written: true,
 			answer: func(r *abandonRig, id string) { r.consume(id) }, want: dispatchAbandoned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -274,32 +261,50 @@ func TestEveryCrashWindowOfASubmissionResolves(t *testing.T) {
 			if tc.written {
 				written = []string{first.UUID}
 			}
-			if first.Phase != dispatchPrepared || !slices.Equal(r.requests(), written) {
-				t.Fatalf("after the crash: entry %+v, requests %v, want a prepared entry and requests %v", first, r.requests(), written)
+			if first.Phase != dispatchPrepared || (first.LastAttempt != nil) != tc.attempted || !slices.Equal(r.requests(), written) {
+				t.Fatalf("after the crash: entry %+v (attempted=%t), requests %v; want prepared (attempted=%t) and requests %v",
+					first, first.LastAttempt != nil, r.requests(), tc.attempted, written)
 			}
-			r.cl.failJournalAt, r.cl.failBeforeApply = 0, false
+			r.cl.clearFaults()
 			if tc.answer != nil {
 				tc.answer(r, first.UUID)
 			}
 
 			r.now = testNow.Add(dispatchAbandonTimeout)
-			r.pass()
-			if got := r.entry(first.UUID); got.Phase != tc.want {
+			ds := r.pass()
+			if tc.want == dispatchAbandoned {
+				r.assertAbandoned(ds, first.UUID)
+			} else if got := r.entry(first.UUID); got.Phase != tc.want {
 				t.Fatalf("entry = %+v, want phase %s", got, tc.want)
 			}
 
 			// The move is planned again.
-			r.pass(r.move)
+			ds = r.pass(r.move)
 			j := r.journal()
 			if tc.want == dispatchAbandoned {
-				requests := r.requests()
-				if len(j.Entries) != 1 || len(requests) != 1 || requests[0] == first.UUID || requests[0] != j.Entries[0].UUID {
-					t.Fatalf("journal %+v, requests %v: want the move requested once, under a new UUID", j.Entries, requests)
+				got := decisionOf(t, ds, r.move.Policy)
+				if got.DispatchStatus != dispatchSubmitted || got.RequestUUID == "" || got.RequestUUID == first.UUID {
+					t.Fatalf("planned again = %s (uuid=%s), want submitted under a new UUID (not %s)", brief(got), got.RequestUUID, first.UUID)
+				}
+				entry := onlyJournalEntry(t, r.cl.Client)
+				if entry.UUID != got.RequestUUID || entry.Phase != dispatchSubmitted {
+					t.Fatalf("journal entry = %+v, want submitted %s", entry, got.RequestUUID)
+				}
+				want := map[string]string{entry.UUID: entry.Payload}
+				if reqs := requestsOn(t, r.cl.Client, "a"); !maps.Equal(reqs, want) {
+					t.Fatalf("requests = %v, want %v", reqs, want)
 				}
 				return
 			}
-			if len(j.Entries) != 1 || len(r.requests()) > 1 {
-				t.Fatalf("journal %+v, requests %v: want no second request while the first is in effect", j.Entries, r.requests())
+			if len(j.Entries) != 1 || j.Entries[0].UUID != first.UUID {
+				t.Fatalf("journal = %+v, want only %s", j.Entries, first.UUID)
+			}
+			wantReqs := map[string]string{}
+			if tc.answer == nil {
+				wantReqs[first.UUID] = first.Payload
+			}
+			if reqs := requestsOn(t, r.cl.Client, "a"); !maps.Equal(reqs, wantReqs) {
+				t.Fatalf("requests = %v, want %v", reqs, wantReqs)
 			}
 			if tc.answer == nil {
 				r.consume(first.UUID)
@@ -337,13 +342,19 @@ func TestAnEntryIsAbandonedTenMinutesAfterItsLastWriteAttempt(t *testing.T) {
 	}
 
 	r.now = first.LastAttempt.Add(dispatchAbandonTimeout)
-	r.pass()
-	if e := r.entry(first.UUID); e.Phase != dispatchAbandoned {
-		t.Fatalf("entry = %+v, want it abandoned ten minutes after its last write attempt", e)
+	r.assertAbandoned(r.pass(), first.UUID)
+	ds := r.pass(r.move)
+	got := decisionOf(t, ds, r.move.Policy)
+	if got.DispatchStatus != dispatchSubmitted || got.RequestUUID == "" || got.RequestUUID == first.UUID {
+		t.Fatalf("planned again = %s (uuid=%s), want submitted under a new UUID (not %s)", brief(got), got.RequestUUID, first.UUID)
 	}
-	r.pass(r.move)
-	if requests := r.requests(); len(requests) != 1 || requests[0] == first.UUID {
-		t.Fatalf("requests = %v, want the move requested once, under a new UUID", requests)
+	entry := r.only()
+	if entry.UUID != got.RequestUUID || entry.Phase != dispatchSubmitted {
+		t.Fatalf("journal = %+v, want submitted %s", entry, got.RequestUUID)
+	}
+	want := map[string]string{entry.UUID: entry.Payload}
+	if reqs := requestsOn(t, r.cl.Client, "a"); !maps.Equal(reqs, want) {
+		t.Fatalf("requests = %v, want %v", reqs, want)
 	}
 }
 
@@ -373,38 +384,46 @@ func TestAnEntryIsAbandonedOnlyOnADefinitiveRead(t *testing.T) {
 			r.t.Fatal(err)
 		}
 	}
-	replaceIt := func(r *abandonRig) { replaceReplica(r.t, r.cl.Client, true) }
+	replaceIt := func(r *abandonRig) { replaceReplica(r.t, r.cl.Client, "replacement", true) }
 	attempted := func(cl *dispatchClient) { cl.failBeforeApply = true }
 	for _, tc := range []struct {
-		name   string
-		crash  func(*dispatchClient)
-		change func(*abandonRig)
-		want   string
+		name      string
+		crash     func(*dispatchClient)
+		attempted bool
+		written   bool
+		change    func(*abandonRig)
+		want      string
 		// recovered is the phase once owner reads succeed again, after wait.
 		recovered string
 		wait      time.Duration
 	}{
-		{name: "write attempted, owner read fails", crash: attempted, change: failReads, want: dispatchPrepared, recovered: dispatchAbandoned},
-		{name: "write attempted, owner deleted", crash: attempted,
+		{name: "write attempted, owner read fails", crash: attempted, attempted: true, change: failReads, want: dispatchPrepared, recovered: dispatchAbandoned},
+		{name: "write attempted, owner deleted", crash: attempted, attempted: true,
 			change: deleteObject(&v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a"}}), want: dispatchAbandoned},
-		{name: "write attempted, replica deleted", crash: attempted, change: deleteReplica, want: dispatchPrepared},
-		{name: "write attempted, replica replaced", crash: attempted, change: replaceIt, want: dispatchPrepared,
+		{name: "write attempted, replica deleted", crash: attempted, attempted: true, change: deleteReplica, want: dispatchPrepared},
+		{name: "write attempted, replica replaced", crash: attempted, attempted: true, change: replaceIt, want: dispatchPrepared,
 			recovered: dispatchAbandoned, wait: replicaImportSettle},
-		{name: "write applied, replica deleted", crash: func(cl *dispatchClient) { cl.failJournalAt = 3 }, change: deleteReplica, want: dispatchStalled},
-		{name: "write attempted, replica no longer owned", crash: attempted, change: disownReplica, want: dispatchPrepared},
-		{name: "never attempted, owner read fails", crash: func(cl *dispatchClient) { cl.failJournalAt = 2 }, change: failReads, want: dispatchAbandoned},
+		{name: "write applied, replica deleted", crash: (*dispatchClient).failSubmissionCheckpoint, attempted: true, written: true, change: deleteReplica, want: dispatchStalled},
+		{name: "write attempted, replica no longer owned", crash: attempted, attempted: true, change: disownReplica, want: dispatchPrepared},
+		{name: "never attempted, owner read fails", crash: (*dispatchClient).failAttemptWrite, change: failReads, want: dispatchAbandoned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newAbandonRig(t)
 			tc.crash(r.cl)
 			r.pass(r.move)
 			first := r.only()
-			r.cl.failJournalAt, r.cl.failBeforeApply = 0, false
+			if first.Phase != dispatchPrepared || (first.LastAttempt != nil) != tc.attempted || (len(r.requests()) == 1) != tc.written {
+				t.Fatalf("after crash: entry %+v (attempted=%t), requests %v; want prepared (attempted=%t, written=%t)",
+					first, first.LastAttempt != nil, r.requests(), tc.attempted, tc.written)
+			}
+			r.cl.clearFaults()
 			tc.change(r)
 
 			r.now = testNow.Add(dispatchAbandonTimeout)
-			r.pass()
-			if got := r.entry(first.UUID); got.Phase != tc.want {
+			ds := r.pass()
+			if tc.want == dispatchAbandoned {
+				r.assertAbandoned(ds, first.UUID)
+			} else if got := r.entry(first.UUID); got.Phase != tc.want {
 				t.Fatalf("entry = %+v, want phase %s", got, tc.want)
 			}
 			if tc.recovered == "" {
@@ -412,8 +431,10 @@ func TestAnEntryIsAbandonedOnlyOnADefinitiveRead(t *testing.T) {
 			}
 			r.reads.fail = false
 			r.now = r.now.Add(tc.wait)
-			r.pass()
-			if got := r.entry(first.UUID); got.Phase != tc.recovered {
+			ds = r.pass()
+			if tc.recovered == dispatchAbandoned {
+				r.assertAbandoned(ds, first.UUID)
+			} else if got := r.entry(first.UUID); got.Phase != tc.recovered {
 				t.Fatalf("entry = %+v once reads succeed, %s later, want phase %s", got, tc.wait, tc.recovered)
 			}
 		})

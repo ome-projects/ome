@@ -252,9 +252,7 @@ func main() {
 }
 
 func validateOptions(opts Options) error {
-	switch opts.migrationAPIVersion {
-	case "", snapshot.MigrationRequestV1, snapshot.MigrationRequestV2:
-	default:
+	if opts.migrationAPIVersion != "" && !engine.KnownMigrationAPIVersion(opts.migrationAPIVersion) {
 		return fmt.Errorf("migration-api-version must be empty, v1 or v2")
 	}
 	if opts.migrationAckTimeout <= 0 || opts.migrationAckTimeout > time.Hour {

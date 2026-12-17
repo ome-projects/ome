@@ -68,9 +68,8 @@ type Reporter struct {
 	cmMissingLogged bool
 
 	// plannedMoves dedups the Event of a planned domain move: a move that
-	// stays in the plan is reported once, not on every pass. planning
-	// collects the moves of the pass in progress.
-	plannedMoves, planning map[string]bool
+	// stays in the plan is reported once, not on every pass.
+	plannedMoves map[string]bool
 
 	// nodeSignals dedups node remediation signals across decision loops (a
 	// flapping condition must not spam fresh signals): node name → the
@@ -124,8 +123,8 @@ type recommendationView struct {
 // provide observation evidence; report time never advances node lifecycle.
 func (r *Reporter) ReportCycle(ctx context.Context, candidates []policy.Candidate, decisions []Decision, cfg *config.Config, now time.Time, observedAt ...time.Time) {
 	record := cycleRecord{Timestamp: now, Mode: cfg.Mode}
-	r.planning = map[string]bool{}
-	defer func() { r.plannedMoves = r.planning }()
+	planning := map[string]bool{}
+	defer func() { r.plannedMoves = planning }()
 	var markers []*policy.NodeRemediation
 	workloadCandidates := make([]policy.Candidate, 0, len(candidates))
 	for _, c := range candidates {
@@ -178,7 +177,7 @@ func (r *Reporter) ReportCycle(ctx context.Context, candidates []policy.Candidat
 		}
 		if !c.Executable {
 			view.Outcome = OutcomeAdvisory
-			r.reportAdvisory(c)
+			r.reportAdvisory(c, planning)
 			record.Recommendations = append(record.Recommendations, view)
 			continue
 		}
@@ -212,10 +211,10 @@ func (r *Reporter) ReportCycle(ctx context.Context, candidates []policy.Candidat
 	}
 }
 
-func (r *Reporter) reportAdvisory(c policy.Candidate) {
+func (r *Reporter) reportAdvisory(c policy.Candidate, planning map[string]bool) {
 	if c.AdvisoryReason == policy.AdvisoryDomainMovePlanned {
 		key := candidateKey(c) + "|" + strings.Join(c.HintTargetNodes, ",")
-		r.planning[key] = true
+		planning[key] = true
 		if r.plannedMoves[key] {
 			return
 		}

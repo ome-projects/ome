@@ -310,10 +310,7 @@ func (l *DecisionLoop) withJournal(ctx context.Context, snap *snapshot.ClusterSn
 		// A leader that never read the holdoffs opens no drain; say why.
 		l.Log.Error(err, "reading failed-move holdoffs from the dispatch journal", "holdoffsKnown", known)
 	}
-	holdoffs, _ := l.Arbiter.Ledger.MoveHoldoffs()
-	snap = snap.WithMoveHoldoffs(holdoffs, known)
-	snap.BeneficiaryMoves = l.Arbiter.Ledger.BeneficiaryMoves(l.now())
-	snap.TargetHoldoffs = l.Arbiter.Ledger.TargetHoldoffs(l.now())
-	snap.PinnedRequests = l.Arbiter.Ledger.PinnedRequests()
+	snap = l.Arbiter.Ledger.annotate(snap, l.now())
+	snap.MoveHoldoffsUnknown = !known
 	return snap
 }

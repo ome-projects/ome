@@ -18,7 +18,7 @@ import (
 type lane struct{ domain bool }
 
 var (
-	otherLane  = lane{domain: false}
+	serialLane = lane{domain: false}
 	domainLane = lane{domain: true}
 )
 
@@ -28,12 +28,20 @@ func (l lane) owns(j *dispatchJournal, e dispatchEntry) bool { return j.domain(e
 // sends reports whether candidate c is the lane's.
 func (l lane) sends(c policy.Candidate) bool { return domainMove(c.Reason) == l.domain }
 
-// withhold marks the lane's admitted moves that nothing dispatched yet as
-// withheld for reason.
+// fresh reports whether row d is an admitted move of the lane to preflight. A
+// row that reports a journaled request is not: preflighting it would replace
+// the reason the journal records.
+func (l lane) fresh(d Decision) bool {
+	c := d.Candidate
+	return d.RequestUUID == "" && d.Admitted && c.Executable && c.Mode == constants.OMENative && l.sends(c)
+}
+
+// withhold marks each admitted, undispatched move of the lane as withheld for
+// reason.
 func (l lane) withhold(ds []Decision, reason string) []Decision {
 	for i := range ds {
-		if l.sends(ds[i].Candidate) && ds[i].Admitted && (ds[i].DispatchStatus == "" || ds[i].DispatchStatus == "withheld") {
-			ds[i].DispatchStatus = "withheld"
+		if l.sends(ds[i].Candidate) && ds[i].Admitted && (ds[i].DispatchStatus == "" || ds[i].DispatchStatus == dispatchWithheld) {
+			ds[i].DispatchStatus = dispatchWithheld
 			ds[i].DispatchReason = reason
 		}
 	}
@@ -69,6 +77,8 @@ type lanePass struct {
 	out       []policy.Candidate
 	decisions []Decision
 
+	// wait stamps every remaining row of the lane immediately; stop stamps
+	// each later row in submitNew without touching rows already decided.
 	stop         string
 	held         bool
 	livenessRead bool
@@ -128,62 +138,80 @@ func (d *Dispatcher) dispatchLane(ctx context.Context, p *lanePass) ([]policy.Ca
 
 // retryPrepared retries the lane's prepared request, entry i of the journal,
 // after a full preflight. It reports whether the lane goes on to new moves:
-// only once it dropped a request never sent that is no longer planned, or that
-// the configured API cannot carry.
+// only once it dropped a request never sent that can no longer be sent.
 func (d *Dispatcher) retryPrepared(ctx context.Context, p *lanePass, i int) bool {
 	e := p.j.Entries[i]
 	p.report(e)
-	// An applied annotation, acknowledged or stalled request only waits. A
-	// prepared uncertain attempt may retry the exact UUID after full preflight
-	// until the abandon timeout, then waits to be abandoned.
+	evidence, reason := d.preflightRetry(ctx, p, e)
+	switch {
+	case reason == "":
+		recordAcceptedCandidate(p.out, p.decisions, evidence.candidate)
+		p.report(d.attemptDispatch(ctx, p, e, evidence))
+	case e.LastAttempt == nil && unsendable(reason):
+		return d.dropPrepared(ctx, p, i, reason)
+	default:
+		p.wait(reason)
+	}
+	return false
+}
+
+// unsendable reports whether reason withholds a prepared request for good:
+// its move is no longer planned, or the configured API cannot carry it.
+func unsendable(reason string) bool {
+	switch reason {
+	case reasonPolicyNoLongerEligible, RejectMigrationAPIVersion, reasonBeneficiaryGone, reasonBeneficiaryInvalid:
+		return true
+	}
+	return false
+}
+
+// preflightRetry is the full preflight of prepared entry e before its request
+// is written again under the same UUID: the evidence for the write, or why it
+// waits.
+func (d *Dispatcher) preflightRetry(ctx context.Context, p *lanePass, e dispatchEntry) (dispatchEvidence, string) {
+	var none dispatchEvidence
+	// An applied annotation, acknowledged or stalled request only waits, and
+	// so does a prepared one past the abandon timeout, to be abandoned.
 	if e.Phase != dispatchPrepared || d.now().Sub(e.CreatedAt) >= dispatchAbandonTimeout {
-		p.wait(reasonUnresolvedRequest)
-		return false
+		return none, reasonUnresolvedRequest
 	}
 	if p.yields() {
-		p.wait(reasonEvacuationWaiting)
-		return false
+		return none, reasonEvacuationWaiting
 	}
-	if err := d.executionEnabled(ctx, p.cfg); err != nil {
-		p.wait(err.Error())
-		return false
+	if reason := d.executionGate(ctx, p.cfg); reason != "" {
+		return none, reason
 	}
 	req, err := requestForEntry(e)
 	if err != nil {
-		p.wait(reasonJournalPayloadInvalid)
-		return false
+		return none, reasonJournalPayloadInvalid
 	}
 	// The configured migration API version never carries a request of a later
 	// one.
-	reason := RejectMigrationAPIVersion
-	var evidence dispatchEvidence
-	if req.SchemaVersion == snapshot.MigrationRequestV1 || d.Options.APIVersion == snapshot.MigrationRequestV2 {
-		c := entryCandidate(e)
-		c.HintTargetNodes = req.HintTargetNodes
-		c.Beneficiary = p.j.requestRecords()[e.UUID].Beneficiary
-		evidence, reason = d.preflight(ctx, nil, c, p.cfg, p.arbiter, p.j, &e)
-		if reason == "" && p.domain {
-			reason = d.beneficiaryWaits(ctx, c.Beneficiary)
-		}
+	if req.SchemaVersion != snapshot.MigrationRequestV1 && d.Options.APIVersion != snapshot.MigrationRequestV2 {
+		return none, RejectMigrationAPIVersion
 	}
-	if reason == "" {
-		recordAcceptedCandidate(p.out, p.decisions, evidence.candidate)
-		p.report(d.attemptDispatch(ctx, p, e, evidence))
-		return false
+	c := entryCandidate(e)
+	c.HintTargetNodes = req.HintTargetNodes
+	c.Beneficiary = p.j.records.Requests[e.UUID].Beneficiary
+	evidence, reason := d.preflight(ctx, nil, c, p.cfg, p.arbiter, p.j, &e)
+	if reason == "" && p.domain {
+		reason = d.beneficiaryWaits(ctx, c.Beneficiary)
 	}
-	// A request never sent that is no longer planned, or that the API cannot
-	// carry, is dropped, and the lane goes on with new moves.
-	if e.LastAttempt != nil || !slices.Contains([]string{reasonPolicyNoLongerEligible, RejectMigrationAPIVersion, reasonBeneficiaryGone, reasonBeneficiaryInvalid}, reason) {
-		p.wait(reason)
-		return false
-	}
+	return evidence, reason
+}
+
+// dropPrepared removes entry i, a request never sent, from the journal and
+// reports it abandoned for reason. It reports whether the journal took the
+// change, so that the lane goes on with new moves.
+func (d *Dispatcher) dropPrepared(ctx context.Context, p *lanePass, i int, reason string) bool {
+	e := p.j.Entries[i]
 	p.j.Entries = slices.Delete(p.j.Entries, i, i+1)
-	p.j.settle(d.now())
-	if err := d.saveJournal(ctx, p.cm, p.j); err != nil {
-		p.wait(reasonJournalUnavailable)
-		return false
+	p.j.syncRecords(d.now())
+	err := d.saveJournal(ctx, p.cm, p.j)
+	if err == nil {
+		p.cm, p.j, err = d.loadJournal(ctx)
 	}
-	if p.cm, p.j, err = d.loadJournal(ctx); err != nil {
+	if err != nil {
 		p.wait(reasonJournalUnavailable)
 		return false
 	}
@@ -197,8 +225,8 @@ func (d *Dispatcher) retryPrepared(ctx context.Context, p *lanePass, i int) bool
 // and submits those that pass: one of the other moves, and domain moves until
 // their budget or the lane's share of the pass is spent.
 func (d *Dispatcher) submitNew(ctx context.Context, p *lanePass) {
-	if err := d.executionEnabled(ctx, p.cfg); err != nil {
-		p.wait(err.Error())
+	if reason := d.executionGate(ctx, p.cfg); reason != "" {
+		p.wait(reason)
 		return
 	}
 	if !observationFresh(p.observed, d.now()) {
@@ -210,12 +238,10 @@ func (d *Dispatcher) submitNew(ctx context.Context, p *lanePass) {
 		return
 	}
 	for i := range p.decisions {
-		candidate := p.decisions[i].Candidate
-		// A row that reports a journaled request is not a fresh candidate, and
-		// preflighting it would replace the reason the journal records.
-		if p.decisions[i].RequestUUID != "" || !p.decisions[i].Admitted || !candidate.Executable || candidate.Mode != constants.OMENative || !p.sends(candidate) {
+		if !p.fresh(p.decisions[i]) {
 			continue
 		}
+		candidate := p.decisions[i].Candidate
 		if p.stop == "" {
 			p.stop = d.laneGate(ctx, p)
 		}
@@ -243,9 +269,10 @@ func (d *Dispatcher) submitNew(ctx context.Context, p *lanePass) {
 	}
 }
 
-// laneGate is why the lane's next new move, and those after it, wait: the
-// lane's share of the pass is spent, an evacuation waits, or the records are
-// full. Records no longer needed expire first; the next write keeps that.
+// laneGate returns why the lane's next new move, and those after it, must
+// wait: the lane's share of the pass is spent, an evacuation waits, or the
+// records are full. Expired records are pruned in memory first and persisted
+// on the next journal write.
 func (d *Dispatcher) laneGate(ctx context.Context, p *lanePass) string {
 	switch {
 	case p.domain && ctx.Err() != nil:
@@ -253,7 +280,7 @@ func (d *Dispatcher) laneGate(ctx context.Context, p *lanePass) string {
 	case p.yields():
 		return reasonEvacuationWaiting
 	}
-	p.j.settle(d.now())
+	p.j.syncRecords(d.now())
 	if !p.domain || !p.j.recordsFull() {
 		return ""
 	}
@@ -263,7 +290,7 @@ func (d *Dispatcher) laneGate(ctx context.Context, p *lanePass) string {
 		p.livenessRead = true
 		if live, err := d.liveRequestsNow(ctx); err == nil {
 			p.j.markLive(live)
-			p.j.settle(d.now())
+			p.j.syncRecords(d.now())
 		}
 	}
 	if p.j.recordsFull() {
@@ -285,14 +312,15 @@ func (d *Dispatcher) submit(ctx context.Context, p *lanePass, i int, evidence di
 	}
 	e.Targets = evidence.targets
 	pruneDispatchHistory(p.j, evidence.historyWindow, d.now())
-	if !p.j.makeRoom(p.lane, d.now()) && p.domain {
+	room := p.j.makeRoom(p.lane, d.now())
+	if p.domain && !room {
 		p.decisions[i].DispatchReason = reasonDomainJournalFull
 		p.stop = reasonDomainJournalFull
 		return true
 	}
 	p.j.Entries = append(p.j.Entries, e)
-	p.j.settle(d.now())
-	p.j.records.Requests[e.UUID] = requestRecord{Domain: p.domain, Beneficiary: evidence.candidate.Beneficiary, Nodes: pinnedNodes(evidence.candidate)}
+	p.j.syncRecords(d.now())
+	p.j.setRecord(e.UUID, requestRecord{Domain: p.domain, Beneficiary: evidence.candidate.Beneficiary, Nodes: pinnedNodes(evidence.candidate)})
 	if err := d.saveJournal(ctx, p.cm, p.j); err != nil {
 		p.decisions[i].DispatchReason = reasonJournalUnavailable
 		return false

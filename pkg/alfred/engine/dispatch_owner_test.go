@@ -17,11 +17,11 @@ import (
 // preflight judges the owner whose resourceVersion fences the write.
 func TestTheOwnerIsJudgedOnTheLosslessRead(t *testing.T) {
 	for _, tc := range []struct {
-		name, key, value, want string
+		name, key, value, wantStale, wantCurrent string
 	}{
-		{"opted out", constants.AlfredMovableAnnotationKey, "false", RejectNotMovable},
-		{"malformed request", migrationRequestPrefix + "2f1c7c1e-8f5e-4d55-9a53-3c3f8b7c2d10", "{", "WorkloadBusy"},
-		{"another requester's request", migrationRequestPrefix + "2f1c7c1e-8f5e-4d55-9a53-3c3f8b7c2d10", `{"schemaVersion":"v1"}`, "WorkloadBusy"},
+		{"opted out", constants.AlfredMovableAnnotationKey, "false", RejectNotMovable, RejectNotMovable},
+		{"malformed request", migrationRequestPrefix + "2f1c7c1e-8f5e-4d55-9a53-3c3f8b7c2d10", "{", RejectWorkloadBusy, RejectMalformedRequest},
+		{"another requester's request", migrationRequestPrefix + "2f1c7c1e-8f5e-4d55-9a53-3c3f8b7c2d10", `{"schemaVersion":"v1","component":"engine","instance":0,"from_node":"source","requested_by":"operator"}`, RejectWorkloadBusy, RejectWorkloadBusy},
 	} {
 		for _, cache := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/lagging cache=%t", tc.name, cache), func(t *testing.T) {
@@ -39,11 +39,13 @@ func TestTheOwnerIsJudgedOnTheLosslessRead(t *testing.T) {
 				}
 				_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
 				got := decisionFor(t, decisions, "prod/a")
-				if cl.patches != 0 || got.DispatchStatus == "submitted" {
-					t.Fatalf("%+v patches=%d, want nothing written", got, cl.patches)
+				want := tc.wantCurrent
+				if cache {
+					want = tc.wantStale
 				}
-				if cache && got.DispatchReason != tc.want {
-					t.Fatalf("behind a lagging cache: %+v, want withheld %s", got, tc.want)
+				requireWithheld(t, got, want)
+				if cl.patches != 0 {
+					t.Fatalf("patches = %d, want 0", cl.patches)
 				}
 			})
 		}

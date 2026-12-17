@@ -36,40 +36,44 @@ func (c *refusingAdmission) Patch(_ context.Context, o client.Object, _ client.P
 func TestARefusedRequestIsAFailedMove(t *testing.T) {
 	for _, domain := range []bool{true, false} {
 		t.Run(fmt.Sprintf("domain=%t", domain), func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
+			f := newDomainCase(t, "b")
+			moves := f.moves
 			if !domain {
-				moves = evacuations(d, moves)
+				f.d.Simulator = feasibleSimulator(nil)
+				moves = evacuationsOf(f.moves, policy.ReasonNodeMaintenance)
 			}
 			// The cooldowns would space the refusals further. A request that
 			// was never stored takes no slot of an hourly cap of one.
-			cfg.PerWorkloadCooldownMinutes, cfg.PerNodeCooldownMinutes = 1, 1
-			cfg.MaxMigrationsPerHour, cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 1, 1
-			admission := &refusingAdmission{Client: cl}
-			d.Client = admission
-			now := testNow
-			d.Now = func() time.Time { return now }
-			outcomes := func() []bool {
-				if domain {
-					return a.Ledger.domainBreaker.outcomes
-				}
-				return a.Ledger.outcomes
+			f.cfg.PerWorkloadCooldownMinutes, f.cfg.PerNodeCooldownMinutes = 1, 1
+			f.cfg.MaxMigrationsPerHour, f.cfg.Policies.DomainDefragmentation.MaxMovesPerHour = 1, 1
+			admission := &refusingAdmission{Client: f.cl}
+			f.d.Client = admission
+			var wantDomain, wantOther []bool
+			if domain {
+				wantDomain = []bool{false}
+			} else {
+				wantOther = []bool{false}
 			}
-			got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 0, moves[0]), "prod/a")
-			if e := onlyJournalEntry(t, cl.Client); got.DispatchStatus != "failed" || e.Phase != dispatchFailed || e.Reason != reasonRequestRefused || fmt.Sprint(outcomes()) != "[false]" {
-				t.Fatalf("refused move: %+v, entry %+v, outcomes %v; want it failed %s, one failure counted", got, e, outcomes(), reasonRequestRefused)
+			got := decisionFor(t, f.runPlanAt(t, 0, moves[0]), "prod/a")
+			if got.DispatchStatus != dispatchFailed {
+				t.Fatalf("refused move = %+v, want failed", got)
 			}
-			if got := decisionFor(t, clockedPass(t, d, cfg, a, &now, time.Minute, moves[1]), "prod/b"); got.DispatchReason != "FailureBackoff" || admission.refusals != 1 {
+			if e := onlyJournalEntry(t, f.cl.Client); e.Phase != dispatchFailed || e.Reason != reasonRequestRefused {
+				t.Fatalf("entry = %+v, want failed %s", e, reasonRequestRefused)
+			}
+			assertBreakerOutcomes(t, f.leader.Ledger, wantDomain, wantOther)
+			if got := decisionFor(t, f.runPlanAt(t, time.Minute, moves[1]), "prod/b"); got.DispatchReason != "FailureBackoff" || admission.refusals != 1 {
 				t.Fatalf("next move during the backoff: %+v refusals=%d, want withheld FailureBackoff", got, admission.refusals)
 			}
 			for _, at := range []time.Duration{11, 23, 35} {
-				clockedPass(t, d, cfg, a, &now, at*time.Minute, moves[0])
+				f.runPlanAt(t, at*time.Minute, moves[0])
 			}
-			got = decisionFor(t, clockedPass(t, d, cfg, a, &now, 47*time.Minute, moves[1]), "prod/b")
+			got = decisionFor(t, f.runPlanAt(t, 47*time.Minute, moves[1]), "prod/b")
 			if admission.refusals != 4 || got.Reason != RejectCircuitBreakerOpen {
 				t.Fatalf("after %d refusals the next move is %+v, want the fourth to open the breaker", admission.refusals, got)
 			}
-			if len(requestsOn(t, cl.Client, "a")) != 0 || len(a.Ledger.BeneficiaryMoves(now)) != 0 {
-				t.Fatalf("requests %v, beneficiary counts %v; want nothing stored and nothing charged", requestsOn(t, cl.Client, "a"), a.Ledger.BeneficiaryMoves(now))
+			if len(requestsOn(t, f.cl.Client, "a")) != 0 || len(f.leader.Ledger.BeneficiaryMoves(f.now)) != 0 {
+				t.Fatalf("requests %v, beneficiary counts %v; want nothing stored and nothing charged", requestsOn(t, f.cl.Client, "a"), f.leader.Ledger.BeneficiaryMoves(f.now))
 			}
 		})
 	}
@@ -79,12 +83,10 @@ func TestARefusedRequestIsAFailedMove(t *testing.T) {
 // one pass and admission refuses the first. The second is not written: its
 // kind is backing off.
 func TestARefusalHoldsTheDomainMovesBehindIt(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	admission := &refusingAdmission{Client: cl}
-	d.Client = admission
-	now := testNow
-	d.Now = func() time.Time { return now }
-	decisions := clockedPass(t, d, cfg, a, &now, 0, moves[0], moves[1])
+	f := newDomainCase(t, "b")
+	admission := &refusingAdmission{Client: f.cl}
+	f.d.Client = admission
+	decisions := f.runPlanAt(t, 0, f.moves[0], f.moves[1])
 	if first := decisionFor(t, decisions, "prod/a"); first.DispatchStatus != "failed" {
 		t.Fatalf("first move: %+v, want it refused", first)
 	}
@@ -103,44 +105,43 @@ func TestARefusalHoldsTheDomainMovesBehindIt(t *testing.T) {
 func TestABreakerTripWhoseReplyWasLostIsKept(t *testing.T) {
 	for _, domainOutcome := range []string{"a domain move ended", "a domain move is refused"} {
 		t.Run(domainOutcome, func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-			now := testNow
-			d.Now = func() time.Time { return now }
-			evacuation := evacuations(d, moves)[0]
-			planned := []policy.Candidate{evacuation, moves[1]}
+			f := newDomainCase(t, "b")
+			f.d.Simulator = feasibleSimulator(nil)
+			evacuation := evacuationOf(f.moves[0], policy.ReasonNodeMaintenance)
+			planned := []policy.Candidate{evacuation, f.moves[1]}
 			if domainOutcome == "a domain move ended" {
-				clockedPass(t, d, cfg, a, &now, 0, moves[1])
-				setReplacementPhase(t, cl.Client, "b", onlyJournalEntry(t, cl.Client), v1beta1.MigrationPhaseCompleted, now.Add(time.Second))
+				f.runPlanAt(t, 0, f.moves[1])
+				setReplacementPhase(t, f.cl.Client, "b", onlyJournalEntry(t, f.cl.Client), v1beta1.MigrationPhaseCompleted, f.now.Add(time.Second))
 				planned = planned[:1]
 			}
 			ctx := context.Background()
-			cm, j, err := loadDispatchJournal(ctx, cl.Client, "ome")
+			cm, j, err := loadDispatchJournal(ctx, f.cl.Client, "ome")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := saveDispatchJournalWithBreakers(ctx, cl.Client, cm, j, breakerState{outcomes: []bool{false, false, false}}, breakerState{}); err != nil {
+			if err := saveDispatchJournalWithBreakers(ctx, f.cl.Client, cm, j, breakerState{outcomes: []bool{false, false, false}}, breakerState{}); err != nil {
 				t.Fatal(err)
 			}
 			lost := false
-			writer := interceptor.NewClient(cl.Client.(client.WithWatch), interceptor.Funcs{
+			writer := interceptor.NewClient(f.cl.Client.(client.WithWatch), interceptor.Funcs{
 				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 					if err := c.Update(ctx, obj, opts...); err != nil {
 						return err
 					}
-					if cp, ok := checkpointedBreaker(journalConfigMap(t, c), dispatchBreakerAnnotation); ok && !lost && cp.til.Equal(now.Add(breakerPause)) {
+					if cp, ok := checkpointedBreaker(journalConfigMap(t, c), dispatchBreakerAnnotation); ok && !lost && cp.til.Equal(f.now.Add(breakerPause)) {
 						lost = true
 						return errors.New("the reply was lost")
 					}
 					return nil
 				},
 			})
-			d.Client = &refusingAdmission{Client: writer}
-			decisions := clockedPass(t, d, cfg, a, &now, time.Minute, planned...)
+			f.d.Client = &refusingAdmission{Client: writer}
+			decisions := f.runPlanAt(t, time.Minute, planned...)
 			if refused := decisionFor(t, decisions, "prod/a"); !lost || refused.DispatchReason != reasonRequestRefused {
 				t.Fatalf("refused evacuation %+v, reply lost: %t; want the breaker's write committed and its reply lost", refused, lost)
 			}
 			counted := 0
-			for _, rec := range loadedJournal(t, cl.Client).records.Requests {
+			for _, rec := range loadedJournal(t, f.cl.Client).records.Requests {
 				if rec.Counted {
 					counted++
 				}
@@ -148,9 +149,10 @@ func TestABreakerTripWhoseReplyWasLostIsKept(t *testing.T) {
 			if counted != 2 {
 				t.Fatalf("%d outcomes counted, want the evacuation's and the domain move's", counted)
 			}
-			d.Client = cl
-			next := decisionFor(t, clockedPass(t, d, cfg, &Arbiter{Ledger: NewLedger()}, &now, 10*time.Minute, evacuation), "prod/a")
-			if next.Reason != RejectCircuitBreakerOpen || len(requestsOn(t, cl.Client, "a")) != 0 {
+			f.d.Client = f.cl
+			f.leader = &Arbiter{Ledger: NewLedger()}
+			next := decisionFor(t, f.runPlanAt(t, 10*time.Minute, evacuation), "prod/a")
+			if next.Reason != RejectCircuitBreakerOpen || len(requestsOn(t, f.cl.Client, "a")) != 0 {
 				t.Fatalf("a new leader nine minutes after the breaker opened: %+v, want %s and no write", next, RejectCircuitBreakerOpen)
 			}
 		})

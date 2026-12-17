@@ -95,9 +95,9 @@ func (a *Arbiter) Admit(snap *snapshot.ClusterSnapshot, cands []policy.Candidate
 	return a.admit(snap, cands, cfg, now, "")
 }
 
-// admit is Admit for the retry of the journaled request retry, whose own
-// reservation counts toward no budget.
-func (a *Arbiter) admit(snap *snapshot.ClusterSnapshot, cands []policy.Candidate, cfg *config.Config, now time.Time, retry string) []Decision {
+// admit is Admit; retryUUID, if set, is a journaled request being retried,
+// which counts toward no budget.
+func (a *Arbiter) admit(snap *snapshot.ClusterSnapshot, cands []policy.Candidate, cfg *config.Config, now time.Time, retryUUID string) []Decision {
 	ordered := make([]policy.Candidate, 0, len(cands))
 	for _, c := range cands {
 		if c.Executable {
@@ -118,7 +118,7 @@ func (a *Arbiter) admit(snap *snapshot.ClusterSnapshot, cands []policy.Candidate
 		return ordered[i].FootprintGPUs < ordered[j].FootprintGPUs
 	})
 
-	st := newAdmitState(a, snap, cfg, ordered, now, retry)
+	st := newAdmitState(a, snap, cfg, ordered, now, retryUUID)
 	decisions := make([]Decision, 0, len(ordered))
 	for _, c := range ordered {
 		decisions = append(decisions, st.decide(c))
@@ -186,7 +186,7 @@ type admitState struct {
 	admitted int
 }
 
-func newAdmitState(a *Arbiter, snap *snapshot.ClusterSnapshot, cfg *config.Config, ordered []policy.Candidate, now time.Time, retry string) *admitState {
+func newAdmitState(a *Arbiter, snap *snapshot.ClusterSnapshot, cfg *config.Config, ordered []policy.Candidate, now time.Time, retryUUID string) *admitState {
 	st := &admitState{
 		arbiter:           a,
 		snap:              snap,
@@ -208,7 +208,7 @@ func newAdmitState(a *Arbiter, snap *snapshot.ClusterSnapshot, cfg *config.Confi
 			st.evacuating[c.FromNode] = true
 		}
 	}
-	st.migrationCounts = migrationLoad(snap, a.Ledger, now, retry)
+	st.migrationCounts = migrationLoad(snap, a.Ledger, now, retryUUID)
 	return st
 }
 
@@ -229,7 +229,7 @@ type migrationCounts struct {
 // double-counted once its annotation lands, while a fresh ledger after
 // failover still sees the cluster's recent churn. Domain moves count only
 // the ones Alfred requested toward their hourly cap.
-func migrationLoad(snap *snapshot.ClusterSnapshot, ledger *Ledger, now time.Time, retry string) migrationCounts {
+func migrationLoad(snap *snapshot.ClusterSnapshot, ledger *Ledger, now time.Time, retryUUID string) migrationCounts {
 	var c migrationCounts
 	var requests map[string]journaledRequest
 	if ledger != nil {
@@ -238,21 +238,23 @@ func migrationLoad(snap *snapshot.ClusterSnapshot, ledger *Ledger, now time.Time
 	snapshotHour := 0
 	for _, w := range snap.Workloads {
 		for _, m := range w.ActiveMigrations {
-			if m.UUID == retry {
+			if m.UUID == retryUUID {
 				continue
 			}
 			r, requested := requests[m.UUID]
-			if !requested || !r.domain {
+			// Another requester's migration counts toward both lanes' caps.
+			countsOther, countsDomain := !requested || !r.domain, !requested || r.domain
+			if countsOther {
 				c.inFlight++
 				if now.Sub(m.RequestedAt) <= time.Hour {
 					snapshotHour++
 				}
 			}
-			if !requested || r.domain {
+			if countsDomain {
 				c.domainInFlight++
 			}
 		}
-		if w.LastMigration != nil && now.Sub(*w.LastMigration) <= time.Hour && !lastMigrationUncounted(w, requests) {
+		if w.LastMigration != nil && now.Sub(*w.LastMigration) <= time.Hour && !lastWasDomainMove(w, requests) {
 			snapshotHour++
 		}
 	}
@@ -263,15 +265,15 @@ func migrationLoad(snap *snapshot.ClusterSnapshot, ledger *Ledger, now time.Time
 		}
 	}
 	for id, r := range requests {
-		if id != retry && r.domain && now.Sub(r.at) <= time.Hour {
+		if id != retryUUID && r.domain && now.Sub(r.at) <= time.Hour {
 			c.domainHourly++
 		}
 	}
 	return c
 }
 
-// lastMigration is when the latest ended migration of w that skip does not
-// skip ended (snapshot.MigrationEnd); nil if none did.
+// lastMigration returns the end time (snapshot.MigrationEnd) of w's latest
+// terminal migration not skipped by skip, or nil if none exists.
 func lastMigration(w *snapshot.Workload, skip func(id string) bool) *time.Time {
 	var last *time.Time
 	for _, comp := range w.Components {
@@ -287,9 +289,9 @@ func lastMigration(w *snapshot.Workload, skip func(id string) bool) *time.Time {
 	return last
 }
 
-// lastMigrationUncounted reports whether w.LastMigration dates one of Alfred's
+// lastWasDomainMove reports whether w.LastMigration dates one of Alfred's
 // domain defragmentation moves.
-func lastMigrationUncounted(w *snapshot.Workload, requests map[string]journaledRequest) bool {
+func lastWasDomainMove(w *snapshot.Workload, requests map[string]journaledRequest) bool {
 	return sameTime(lastMigration(w, func(id string) bool { return !requests[id].domain }), w.LastMigration)
 }
 
@@ -354,12 +356,7 @@ func (st *admitState) decide(c policy.Candidate) Decision {
 	}
 	floor := st.cfg.HealthCooldownFloor()
 	overridden := false
-	last := w.LastMigration
-	if last != nil && !defragmentationCause(c.Reason) && st.arbiter.Ledger != nil && lastMigrationUncounted(w, st.arbiter.Ledger.requests) {
-		// A domain move leaves an evacuation no cooldown.
-		last = lastMigration(w, func(id string) bool { return st.arbiter.Ledger.requests[id].domain })
-	}
-	if last != nil {
+	if last := st.cooldownStart(w, c.Reason); last != nil {
 		age := st.now.Sub(*last)
 		if health {
 			if age < floor {
@@ -415,6 +412,20 @@ func (st *admitState) decide(c policy.Candidate) Decision {
 		st.claims[node] += gpus
 	}
 	return Decision{Candidate: c, Admitted: true, Target: target, CooldownOverridden: overridden}
+}
+
+// cooldownStart is when w's cooldown for a move for reason starts: its last
+// migration, or, for an evacuation, its last migration that was no domain
+// move of Alfred's, which leaves an evacuation no cooldown.
+func (st *admitState) cooldownStart(w *snapshot.Workload, reason string) *time.Time {
+	if w.LastMigration == nil || defragmentationCause(reason) || st.arbiter.Ledger == nil {
+		return w.LastMigration
+	}
+	requests := st.arbiter.Ledger.requests
+	if !lastWasDomainMove(w, requests) {
+		return w.LastMigration
+	}
+	return lastMigration(w, func(id string) bool { return requests[id].domain })
 }
 
 // capReason applies the caps of one kind of move. A domain defragmentation

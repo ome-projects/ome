@@ -1062,10 +1062,46 @@ func TestArbiterDomainAdmissionsTakeNoSlotBeforePreflight(t *testing.T) {
 		cands = append(cands, pinnedCandidate(fmt.Sprintf("prod/w%d", i), fmt.Sprintf("src%d", i), fmt.Sprintf("dst%d", i)))
 	}
 	cands = append(cands, cand("prod/w5", "src5", "dst5"))
-	for _, d := range admit(t, &Arbiter{}, laneScenario(5).Build(), config.Default(), cands...) {
+	ds := admit(t, &Arbiter{}, laneScenario(5).Build(), config.Default(), cands...)
+	if len(ds) != len(cands) {
+		t.Fatalf("decisions = %d, want %d", len(ds), len(cands))
+	}
+	for _, c := range cands {
+		d := decisionFor(t, ds, c.Workload.String())
 		if !d.Admitted {
-			t.Fatalf("%s: %+v, want every move admitted", d.Candidate.Workload, d)
+			t.Errorf("%s rejected: %s", c.Workload, d.Reason)
 		}
+	}
+}
+
+type arbiterLaneCase struct {
+	name       string
+	spend      func(*testutil.SnapshotBuilder, *Ledger)
+	wantEvac   string // empty means admitted
+	wantDomain string // empty means admitted
+}
+
+func runArbiterLaneCases(t *testing.T, cases []arbiterLaneCase) {
+	t.Helper()
+	assertAdmit := func(t *testing.T, label string, d Decision, want string) {
+		t.Helper()
+		if want == "" && !d.Admitted {
+			t.Fatalf("%s: %+v, want admitted", label, d)
+		}
+		if want != "" && (d.Admitted || d.Reason != want) {
+			t.Fatalf("%s: %+v, want rejected %q", label, d, want)
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, ledger := laneScenario(12), NewLedger()
+			tc.spend(b, ledger)
+			snap := b.Build()
+			evac := admit(t, &Arbiter{Ledger: ledger}, snap, config.Default(), health("prod/w1", "src1", "dst1"))[0]
+			assertAdmit(t, "health evacuation", evac, tc.wantEvac)
+			dom := admit(t, &Arbiter{Ledger: ledger}, snap, config.Default(), pinnedCandidate("prod/w2", "src2", "dst2"))[0]
+			assertAdmit(t, "domain move", dom, tc.wantDomain)
+		})
 	}
 }
 
@@ -1073,86 +1109,79 @@ func TestArbiterDomainAdmissionsTakeNoSlotBeforePreflight(t *testing.T) {
 // their in-flight cap, their hourly cap, or open their breaker; a health
 // evacuation is admitted all the same, while a domain move is not.
 func TestArbiterAdmitsAnEvacuationWhileTheDomainBudgetIsSpent(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		spend func(*testutil.SnapshotBuilder, *Ledger)
-		want  string
-	}{
-		{"in-flight cap", func(b *testutil.SnapshotBuilder, l *Ledger) {
-			for i := 3; i <= 5; i++ {
-				inFlight(b, l, fmt.Sprintf("prod/w%d", i), "domain")
-			}
-		}, RejectInFlightCap},
-		{"hourly cap", func(b *testutil.SnapshotBuilder, l *Ledger) {
-			l.requests = map[string]journaledRequest{}
-			for i := range 20 {
-				l.requests[fmt.Sprintf("domain-%d", i)] = journaledRequest{domain: true, at: testNow.Add(-30 * time.Minute)}
-			}
-		}, RejectHourlyCap},
-		{"ten domain moves completed within the hour", func(b *testutil.SnapshotBuilder, l *Ledger) {
-			for i := 3; i <= 12; i++ {
-				completedWithinHour(b, l, fmt.Sprintf("prod/w%d", i), true)
-			}
-		}, ""},
-		{"breaker open", func(_ *testutil.SnapshotBuilder, l *Ledger) {
-			for range 4 {
-				l.domainBreaker.record(false, testNow.Add(-time.Minute))
-			}
-		}, RejectCircuitBreakerOpen},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b, ledger := laneScenario(12), NewLedger()
-			tc.spend(b, ledger)
-			snap := b.Build()
-			evacuation := health("prod/w1", "src1", "dst1")
-			if d := admit(t, &Arbiter{Ledger: ledger}, snap, config.Default(), evacuation)[0]; !d.Admitted {
-				t.Fatalf("health evacuation: %+v, want admitted", d)
-			}
-			d := admit(t, &Arbiter{Ledger: ledger}, snap, config.Default(), pinnedCandidate("prod/w2", "src2", "dst2"))[0]
-			if tc.want == "" && !d.Admitted || tc.want != "" && (d.Admitted || d.Reason != tc.want) {
-				t.Fatalf("domain move: %+v, want reason %q", d, tc.want)
-			}
-		})
-	}
+	runArbiterLaneCases(t, []arbiterLaneCase{
+		{
+			name: "in-flight cap",
+			spend: func(b *testutil.SnapshotBuilder, l *Ledger) {
+				for i := 3; i <= 5; i++ {
+					inFlight(b, l, fmt.Sprintf("prod/w%d", i), "domain")
+				}
+			},
+			wantDomain: RejectInFlightCap,
+		},
+		{
+			name: "hourly cap",
+			spend: func(_ *testutil.SnapshotBuilder, l *Ledger) {
+				l.requests = map[string]journaledRequest{}
+				for i := range 20 {
+					l.requests[fmt.Sprintf("domain-%d", i)] = journaledRequest{domain: true, at: testNow.Add(-30 * time.Minute)}
+				}
+			},
+			wantDomain: RejectHourlyCap,
+		},
+		{
+			name: "ten domain moves completed within the hour",
+			spend: func(b *testutil.SnapshotBuilder, l *Ledger) {
+				for i := 3; i <= 12; i++ {
+					completedWithinHour(b, l, fmt.Sprintf("prod/w%d", i), true)
+				}
+			},
+		},
+		{
+			name: "breaker open",
+			spend: func(_ *testutil.SnapshotBuilder, l *Ledger) {
+				for range 4 {
+					l.domainBreaker.record(false, testNow.Add(-time.Minute))
+				}
+			},
+			wantDomain: RejectCircuitBreakerOpen,
+		},
+	})
 }
 
 // TestArbiterAdmitsADomainMoveWhileTheOtherBudgetIsSpent is the reverse:
 // Alfred's other moves fill their in-flight cap or their hourly cap, or their
 // breaker opens; a domain move is admitted all the same.
 func TestArbiterAdmitsADomainMoveWhileTheOtherBudgetIsSpent(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		spend func(*testutil.SnapshotBuilder, *Ledger)
-		want  string
-	}{
-		{"in-flight cap", func(b *testutil.SnapshotBuilder, l *Ledger) {
-			for i := 3; i <= 5; i++ {
-				inFlight(b, l, fmt.Sprintf("prod/w%d", i), "other")
-			}
-		}, RejectInFlightCap},
-		{"hourly cap", func(b *testutil.SnapshotBuilder, l *Ledger) {
-			for i := 3; i <= 12; i++ {
-				completedWithinHour(b, l, fmt.Sprintf("prod/w%d", i), false)
-			}
-		}, RejectHourlyCap},
-		{"breaker open", func(_ *testutil.SnapshotBuilder, l *Ledger) {
-			for range 4 {
-				l.RecordOutcome(false, testNow.Add(-time.Minute))
-			}
-		}, RejectCircuitBreakerOpen},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b, ledger := laneScenario(12), NewLedger()
-			tc.spend(b, ledger)
-			snap := b.Build()
-			if d := admit(t, &Arbiter{Ledger: ledger}, snap, config.Default(), health("prod/w1", "src1", "dst1"))[0]; d.Admitted || d.Reason != tc.want {
-				t.Fatalf("health evacuation: %+v, want rejected %s", d, tc.want)
-			}
-			if d := admit(t, &Arbiter{Ledger: ledger}, snap, config.Default(), pinnedCandidate("prod/w2", "src2", "dst2"))[0]; !d.Admitted {
-				t.Fatalf("domain move: %+v, want admitted", d)
-			}
-		})
-	}
+	runArbiterLaneCases(t, []arbiterLaneCase{
+		{
+			name: "in-flight cap",
+			spend: func(b *testutil.SnapshotBuilder, l *Ledger) {
+				for i := 3; i <= 5; i++ {
+					inFlight(b, l, fmt.Sprintf("prod/w%d", i), "other")
+				}
+			},
+			wantEvac: RejectInFlightCap,
+		},
+		{
+			name: "hourly cap",
+			spend: func(b *testutil.SnapshotBuilder, l *Ledger) {
+				for i := 3; i <= 12; i++ {
+					completedWithinHour(b, l, fmt.Sprintf("prod/w%d", i), false)
+				}
+			},
+			wantEvac: RejectHourlyCap,
+		},
+		{
+			name: "breaker open",
+			spend: func(_ *testutil.SnapshotBuilder, l *Ledger) {
+				for range 4 {
+					l.RecordOutcome(false, testNow.Add(-time.Minute))
+				}
+			},
+			wantEvac: RejectCircuitBreakerOpen,
+		},
+	})
 }
 
 // TestArbiterCountsAnotherRequestersMigrationTowardTheDomainCap: a migration

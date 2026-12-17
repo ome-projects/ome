@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
@@ -65,48 +66,31 @@ var _ manager.LeaderElectionRunnable = &EarlyTicker{}
 // NeedLeaderElection returns false — see the type comment.
 func (e *EarlyTicker) NeedLeaderElection() bool { return false }
 
-// Start registers the node and replica handlers and blocks until the context
-// ends.
+// Start registers the node, replica and journal handlers and blocks until
+// the context ends.
 func (e *EarlyTicker) Start(ctx context.Context) error {
-	informer, err := e.Cache.GetInformer(ctx, &corev1.Node{})
-	if err != nil {
-		return fmt.Errorf("get node informer: %w", err)
+	watches := []struct {
+		kind, handler string
+		object        client.Object
+		update        func(oldObj, newObj interface{})
+	}{
+		{"node", "node", &corev1.Node{}, e.observe},
+		{"replica", "replica", &v1beta1.InferenceReplica{}, e.observeReplica},
+		{"ConfigMap", "journal", &corev1.ConfigMap{}, func(_, newObj interface{}) { e.observeJournal(newObj) }},
 	}
-	registration, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		UpdateFunc: func(oldObj, newObj interface{}) { e.observe(oldObj, newObj) },
-	})
-	if err != nil {
-		return fmt.Errorf("register node handler: %w", err)
+	for _, w := range watches {
+		informer, err := e.Cache.GetInformer(ctx, w.object)
+		if err != nil {
+			return fmt.Errorf("get %s informer: %w", w.kind, err)
+		}
+		registration, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{UpdateFunc: w.update})
+		if err != nil {
+			return fmt.Errorf("register %s handler: %w", w.handler, err)
+		}
+		defer func() {
+			_ = informer.RemoveEventHandler(registration)
+		}()
 	}
-	defer func() {
-		_ = informer.RemoveEventHandler(registration)
-	}()
-	replicas, err := e.Cache.GetInformer(ctx, &v1beta1.InferenceReplica{})
-	if err != nil {
-		return fmt.Errorf("get replica informer: %w", err)
-	}
-	replicaRegistration, err := replicas.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		UpdateFunc: func(oldObj, newObj interface{}) { e.observeReplica(oldObj, newObj) },
-	})
-	if err != nil {
-		return fmt.Errorf("register replica handler: %w", err)
-	}
-	defer func() {
-		_ = replicas.RemoveEventHandler(replicaRegistration)
-	}()
-	configMaps, err := e.Cache.GetInformer(ctx, &corev1.ConfigMap{})
-	if err != nil {
-		return fmt.Errorf("get ConfigMap informer: %w", err)
-	}
-	journalRegistration, err := configMaps.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		UpdateFunc: func(_, newObj interface{}) { e.observeJournal(newObj) },
-	})
-	if err != nil {
-		return fmt.Errorf("register journal handler: %w", err)
-	}
-	defer func() {
-		_ = configMaps.RemoveEventHandler(journalRegistration)
-	}()
 	<-ctx.Done()
 	return nil
 }

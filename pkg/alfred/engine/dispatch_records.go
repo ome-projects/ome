@@ -98,28 +98,41 @@ func entryPin(e dispatchEntry, nodes int) (receiverPin, bool) {
 		Values: slices.Clone(req.RequiredTarget.Values), Nodes: max(nodes, len(req.HintTargetNodes), 1)}, true
 }
 
-func newDispatchRecords() *dispatchRecords {
-	return &dispatchRecords{Version: dispatchRecordsVersion, Requests: map[string]requestRecord{}}
+func newDispatchRecords() dispatchRecords {
+	return dispatchRecords{Version: dispatchRecordsVersion, Requests: map[string]requestRecord{}}
+}
+
+// normalized returns a copy of r with the schema version and an empty map
+// populated when zero, so encoding a zero-value dispatchRecords produces valid
+// JSON without mutating the caller.
+func (r dispatchRecords) normalized() dispatchRecords {
+	if r.Version == "" {
+		r.Version = dispatchRecordsVersion
+	}
+	if r.Requests == nil {
+		r.Requests = map[string]requestRecord{}
+	}
+	return r
 }
 
 // decodeDispatchRecords reads the records of cm. A ConfigMap written before
 // they existed has none.
-func decodeDispatchRecords(cm *corev1.ConfigMap) (*dispatchRecords, error) {
+func decodeDispatchRecords(cm *corev1.ConfigMap) (dispatchRecords, error) {
 	raw, ok := cm.Data[dispatchRecordsKey]
 	if !ok {
 		return newDispatchRecords(), nil
 	}
 	if len(raw) > dispatchRecordsMaxBytes {
-		return nil, errors.New("dispatch records exceed size limit")
+		return dispatchRecords{}, errors.New("dispatch records exceed size limit")
 	}
 	decoder := json.NewDecoder(bytes.NewBufferString(raw))
 	decoder.DisallowUnknownFields()
 	var records dispatchRecords
 	if err := decoder.Decode(&records); err != nil || records.Version != dispatchRecordsVersion {
-		return nil, errors.New("dispatch records contain malformed or unsupported JSON")
+		return dispatchRecords{}, errors.New("dispatch records contain malformed or unsupported JSON")
 	}
 	if err := ensureJSONEOF(decoder); err != nil {
-		return nil, err
+		return dispatchRecords{}, err
 	}
 	if records.Requests == nil {
 		records.Requests = map[string]requestRecord{}
@@ -127,27 +140,32 @@ func decodeDispatchRecords(cm *corev1.ConfigMap) (*dispatchRecords, error) {
 	for _, rec := range records.Requests {
 		// A receiver is kept from when its request was read completed.
 		if rec.Receiver != nil && rec.CompletedSeen == nil {
-			return nil, errors.New("dispatch records contain malformed or unsupported JSON")
+			return dispatchRecords{}, errors.New("dispatch records contain malformed or unsupported JSON")
 		}
 	}
-	return &records, nil
+	return records, nil
 }
 
-// encodeDispatchRecords encodes the records within their size limit. Beyond
-// it, the oldest records of requests that left the journal go first, never
-// one a read showed live: their history never withholds a write.
-func encodeDispatchRecords(records *dispatchRecords) (string, error) {
+// jsonMapEntryOverhead is the framing bytes of one JSON object entry: two
+// quotes around the key, a colon, and a separating comma.
+const jsonMapEntryOverhead = 4
+
+// trimAndEncode encodes r to JSON within maxBytes, dropping the oldest
+// non-live, non-pinned records whose entries have left the journal when over
+// the limit, and returns the encoding of what remains. Requests last read as
+// live are kept; old domain history never blocks a write.
+func (r *dispatchRecords) trimAndEncode(maxBytes int) (string, error) {
 	for {
-		raw, err := json.Marshal(records)
+		raw, err := json.Marshal(r.normalized())
 		if err != nil {
 			return "", errors.New("dispatch records cannot be encoded")
 		}
-		excess := len(raw) - dispatchRecordsMaxBytes
+		excess := len(raw) - maxBytes
 		if excess <= 0 {
 			return string(raw), nil
 		}
 		var left []string
-		for id, rec := range records.Requests {
+		for id, rec := range r.Requests {
 			if rec.Left != nil && !rec.Live && rec.Receiver == nil {
 				left = append(left, id)
 			}
@@ -156,77 +174,99 @@ func encodeDispatchRecords(records *dispatchRecords) (string, error) {
 			return "", errors.New("dispatch records exceed size limit")
 		}
 		slices.SortFunc(left, func(a, b string) int {
-			return cmp.Or(records.Requests[a].Left.Compare(*records.Requests[b].Left), strings.Compare(a, b))
+			return cmp.Or(r.Requests[a].Left.Compare(*r.Requests[b].Left), strings.Compare(a, b))
 		})
 		for _, id := range left {
 			if excess <= 0 {
 				break
 			}
-			one, _ := json.Marshal(records.Requests[id])
-			excess -= len(id) + len(one) + 4
-			delete(records.Requests, id)
+			one, _ := json.Marshal(r.Requests[id])
+			excess -= len(id) + len(one) + jsonMapEntryOverhead
+			delete(r.Requests, id)
 		}
 	}
 }
 
-// stored reports whether the entry's request reached its owner.
-func (entry dispatchEntry) stored() bool {
-	return entry.Phase != dispatchPrepared && entry.Reason != reasonRequestRefused
+// encodeDispatchRecords encodes records within dispatchRecordsMaxBytes,
+// dropping the oldest departed non-live, non-pinned records when over the
+// limit.
+func encodeDispatchRecords(records dispatchRecords) (string, error) {
+	return records.trimAndEncode(dispatchRecordsMaxBytes)
 }
 
-// storedAt is when the entry's request was last written to its owner.
-func (entry dispatchEntry) storedAt() time.Time {
-	if entry.LastAttempt != nil {
-		return *entry.LastAttempt
+// setRecord stores rec for request id, initializing the records if zero.
+func (journal *dispatchJournal) setRecord(id string, rec requestRecord) {
+	if journal.records.Version == "" {
+		journal.records.Version = dispatchRecordsVersion
 	}
-	return entry.CreatedAt
+	if journal.records.Requests == nil {
+		journal.records.Requests = map[string]requestRecord{}
+	}
+	journal.records.Requests[id] = rec
 }
 
-// settle brings the records up to date with the journal's entries at now: a
-// record for every entry, the time each request was first known stored and
-// each entry left, the target holdoffs of placement timeouts, and nothing
-// that no longer matters.
-func (journal *dispatchJournal) settle(now time.Time) {
-	if journal.records == nil {
-		journal.records = newDispatchRecords()
+// syncRecords brings the records up to date with the journal's entries at now: a
+// record for every entry, the target holdoffs of placement timeouts, when
+// each entry left, and nothing that no longer matters.
+func (journal *dispatchJournal) syncRecords(now time.Time) {
+	if journal.records.Version == "" {
+		journal.records.Version = dispatchRecordsVersion
 	}
-	r := journal.records
 	present := map[string]bool{}
 	for _, e := range journal.Entries {
 		present[e.UUID] = true
 		rec := journal.record(e)
-		if rec.Stored == nil && e.stored() {
-			at := e.storedAt()
-			rec.Stored = &at
-		}
-		// While it is uncertain which write stored it, the latest may have.
-		if e.LastAttempt != nil && (rec.Attempted == nil || e.LastAttempt.After(*rec.Attempted)) {
-			at := *e.LastAttempt
-			rec.Attempted = &at
-		}
-		if e.Reason == reasonRequestRefused {
-			rec.Attempted = nil
-		}
-		r.Requests[e.UUID] = rec
-		for target, until := range entryTargetHoldoffs(e) {
-			if until.After(r.Targets[target]) {
-				if r.Targets == nil {
-					r.Targets = map[string]time.Time{}
-				}
-				r.Targets[target] = until
-			}
-		}
+		rec.observe(e)
+		journal.setRecord(e.UUID, rec)
+		journal.records.holdTargets(entryTargetHoldoffs(e))
 	}
+	journal.records.expire(present, now)
+}
+
+// observe keeps what entry e shows of its request: when it was first known
+// stored, and when it was last written.
+func (rec *requestRecord) observe(e dispatchEntry) {
+	if rec.Stored == nil && e.stored() {
+		at := e.storedAt()
+		rec.Stored = &at
+	}
+	// While it is uncertain which write stored it, the latest may have.
+	if e.LastAttempt != nil && (rec.Attempted == nil || e.LastAttempt.After(*rec.Attempted)) {
+		at := *e.LastAttempt
+		rec.Attempted = &at
+	}
+	if e.Reason == reasonRequestRefused {
+		rec.Attempted = nil
+	}
+}
+
+// holdTargets keeps the later end of each target's holdoff.
+func (r *dispatchRecords) holdTargets(holdoffs map[string]time.Time) {
+	for target, until := range holdoffs {
+		if !until.After(r.Targets[target]) {
+			continue
+		}
+		if r.Targets == nil {
+			r.Targets = map[string]time.Time{}
+		}
+		r.Targets[target] = until
+	}
+}
+
+// expire marks at now the records whose entries are not present as having
+// left the journal, and drops receivers, records and target holdoffs that no
+// longer matter.
+func (r *dispatchRecords) expire(present map[string]bool, now time.Time) {
 	for id, rec := range r.Requests {
 		if !present[id] && rec.Left == nil {
 			rec.Left = &now
-			r.Requests[id] = rec
 		}
 		if rec.Receiver != nil && !now.Before(rec.CompletedSeen.Add(completedPinSettle)) {
 			rec.Receiver = nil
-			r.Requests[id] = rec
 		}
-		if !present[id] && !rec.matters(now) {
+		if present[id] || rec.matters(now) {
+			r.Requests[id] = rec
+		} else {
 			delete(r.Requests, id)
 		}
 	}
@@ -246,7 +286,7 @@ func (rec requestRecord) chargedAt() *time.Time {
 // markLive records which requests a lossless read shows live, so that a
 // live request keeps its record, and with it its lane, however old.
 func (journal *dispatchJournal) markLive(live map[string]bool) {
-	for id, rec := range journal.requestRecords() {
+	for id, rec := range journal.records.Requests {
 		rec.Live = live[id]
 		journal.records.Requests[id] = rec
 	}
@@ -255,7 +295,7 @@ func (journal *dispatchJournal) markLive(live map[string]bool) {
 // retainsLive reports whether a record outlives its entry because a read
 // showed its request live.
 func (journal *dispatchJournal) retainsLive() bool {
-	for _, rec := range journal.requestRecords() {
+	for _, rec := range journal.records.Requests {
 		if rec.Live && rec.Left != nil {
 			return true
 		}
@@ -265,7 +305,7 @@ func (journal *dispatchJournal) retainsLive() bool {
 
 // record is entry e's record, or a new one if it has none.
 func (journal *dispatchJournal) record(e dispatchEntry) requestRecord {
-	if rec, ok := journal.requestRecords()[e.UUID]; ok {
+	if rec, ok := journal.records.Requests[e.UUID]; ok {
 		return rec
 	}
 	return requestRecord{Domain: payloadIsDomain(e)}
@@ -274,32 +314,23 @@ func (journal *dispatchJournal) record(e dispatchEntry) requestRecord {
 // matters reports whether a record whose entry left the journal is still
 // needed at now: a domain request's lane and charge for a day.
 func (rec requestRecord) matters(now time.Time) bool {
-	return rec.Live || rec.Receiver != nil || rec.Domain && rec.Left != nil && now.Sub(*rec.Left) < beneficiaryMoveWindow
-}
-
-// requestRecords is the journal's records by request UUID; none for a journal
-// built in memory and not yet settled.
-func (journal *dispatchJournal) requestRecords() map[string]requestRecord {
-	if journal.records == nil {
-		return nil
-	}
-	return journal.records.Requests
+	return rec.Live || rec.Receiver != nil || (rec.Domain && rec.Left != nil && now.Sub(*rec.Left) < beneficiaryMoveWindow)
 }
 
 // recordsFull reports whether the records leave no room for new domain work:
 // they hold dispatchRecordsMax requests, or their encoding is past its share.
 func (journal *dispatchJournal) recordsFull() bool {
-	if len(journal.requestRecords()) >= dispatchRecordsMax {
+	if len(journal.records.Requests) >= dispatchRecordsMax {
 		return true
 	}
-	raw, err := json.Marshal(journal.records)
+	raw, err := json.Marshal(journal.records.normalized())
 	return err != nil || len(raw) > dispatchRecordsDomainBytes
 }
 
 // beneficiaryRequests maps each beneficiary to when its stored requests were made.
 func beneficiaryRequests(j *dispatchJournal) map[string][]time.Time {
 	requests := map[string][]time.Time{}
-	for _, rec := range j.requestRecords() {
+	for _, rec := range j.records.Requests {
 		if at := rec.chargedAt(); rec.Beneficiary != "" && at != nil {
 			requests[rec.Beneficiary] = append(requests[rec.Beneficiary], *at)
 		}

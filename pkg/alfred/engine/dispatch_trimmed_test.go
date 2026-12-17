@@ -8,6 +8,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/alfred/policy"
@@ -48,17 +49,15 @@ func TestATrimmedStatusEndsItsRequestAfterTheDeadline(t *testing.T) {
 		{name: "no recorded deadline", after: 2*time.Hour + 2*time.Minute, noDeadline: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-			cfg.Policies.DomainDefragmentation.MaxInFlight = 1
-			now := testNow
-			d.Now = func() time.Time { return now }
-			clockedPass(t, d, cfg, a, &now, 0, moves[0])
-			first := onlyJournalEntry(t, cl.Client)
-			recordStatus(t, cl.Client, first.UUID, v1beta1.MigrationPhaseAccepted, now)
-			removeRequest(t, cl.Client, "a", first.UUID)
-			clockedPass(t, d, cfg, a, &now, time.Minute)
+			f := newDomainCase(t, "b")
+			f.cfg.Policies.DomainDefragmentation.MaxInFlight = 1
+			f.runPlanAt(t, 0, f.moves[0])
+			first := onlyJournalEntry(t, f.cl.Client)
+			recordStatus(t, f.cl.Client, first.UUID, v1beta1.MigrationPhaseAccepted, f.now)
+			removeRequest(t, f.cl.Client, "a", first.UUID)
+			f.runPlanAt(t, time.Minute)
 
-			cm, j, err := loadDispatchJournal(context.Background(), cl.Client, "ome")
+			cm, j, err := loadDispatchJournal(context.Background(), f.cl.Client, "ome")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,27 +68,32 @@ func TestATrimmedStatusEndsItsRequestAfterTheDeadline(t *testing.T) {
 				rec := j.records.Requests[first.UUID]
 				rec.Deadline = nil
 				j.records.Requests[first.UUID] = rec
-				if err := saveDispatchJournal(context.Background(), cl.Client, cm, j); err != nil {
+				if err := saveDispatchJournal(context.Background(), f.cl.Client, cm, j); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.restart {
-				a = &Arbiter{Ledger: NewLedger()}
+				f.leader = &Arbiter{Ledger: NewLedger()}
 			}
-			trimStatus(t, cl.Client)
-			got := decisionFor(t, clockedPass(t, d, cfg, a, &now, tc.after, moves[1]), "prod/b")
-			e := loadedJournal(t, cl.Client).Entries[0]
+			trimStatus(t, f.cl.Client)
+			got := decisionFor(t, f.runPlanAt(t, tc.after, f.moves[1]), "prod/b")
+			e := loadedJournal(t, f.cl.Client).Entries[0]
 			if !tc.ends {
-				if e.Phase != dispatchStalled || e.Reason != "AcknowledgedStatusMissing" || got.DispatchStatus == "submitted" {
-					t.Fatalf("entry %+v, next move %+v; want the entry stalled and holding its slot", e, got)
+				if e.Phase != dispatchStalled || e.Reason != "AcknowledgedStatusMissing" {
+					t.Fatalf("entry = %+v, want stalled AcknowledgedStatusMissing", e)
+				}
+				requireRejectedOrWithheld(t, got, RejectInFlightCap)
+				if f.cl.patches != 1 {
+					t.Fatalf("patches = %d, want 1", f.cl.patches)
 				}
 				return
 			}
 			if e.Phase != dispatchFailed || e.Reason != reasonMigrationOutcomeUnknown || !e.CompletedAt.Equal(deadline) || got.DispatchStatus != "submitted" {
 				t.Fatalf("entry %+v, next move %+v; want the entry ended at its deadline and the next move submitted", e, got)
 			}
-			if len(a.Ledger.domainBreaker.outcomes) != 0 || a.Ledger.RecentMoveFailed(e.Workload, e.WorkloadUID, now) {
-				t.Fatalf("domain breaker outcomes %v; want none counted and prod/a not held off", a.Ledger.domainBreaker.outcomes)
+			assertBreakerOutcomes(t, f.leader.Ledger, nil, nil)
+			if f.leader.Ledger.RecentMoveFailed(e.Workload, e.WorkloadUID, f.now) {
+				t.Errorf("prod/a held off after %s", reasonMigrationOutcomeUnknown)
 			}
 		})
 	}
@@ -103,31 +107,29 @@ func TestATrimmedStatusEndsItsRequestAfterTheDeadline(t *testing.T) {
 func TestAShortDeadlineBehindAlfredsClockEndsCleanly(t *testing.T) {
 	for _, skew := range []time.Duration{0, 50 * time.Second} {
 		t.Run(skew.String(), func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-			evacuations := evacuations(d, moves)
-			now := testNow
-			d.Now = func() time.Time { return now }
-			clockedPass(t, d, cfg, a, &now, 0, evacuations[0])
-			e := onlyJournalEntry(t, cl.Client)
+			f := newDomainCase(t, "b")
+			f.d.Simulator = feasibleSimulator(nil)
+			evacuations := evacuationsOf(f.moves, policy.ReasonNodeMaintenance)
+			f.runPlanAt(t, 0, evacuations[0])
+			e := onlyJournalEntry(t, f.cl.Client)
 			started := testNow.Add(-skew)
 			deadline := started.Add(30 * time.Second)
 			var ir v1beta1.InferenceReplica
-			getObject(t, cl.Client, "prod", "a-engine", &ir)
+			getObject(t, f.cl.Client, "prod", "a-engine", &ir)
 			ir.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: e.UUID, Trigger: v1beta1.MigrationTriggerManual, SourceInstance: e.Instance, FromNode: e.FromNode,
 				Phase: v1beta1.MigrationPhaseAccepted, StartedAt: metav1.NewTime(started), Deadline: metav1.NewTime(deadline)}}
-			updateObject(t, cl.Client, &ir)
-			removeRequest(t, cl.Client, "a", e.UUID)
-			clockedPass(t, d, cfg, a, &now, time.Second)
-			trimStatus(t, cl.Client)
-			a = &Arbiter{Ledger: NewLedger()}
-			clockedPass(t, d, cfg, a, &now, 2*time.Hour)
-			j := loadedJournal(t, cl.Client)
+			updateObject(t, f.cl.Client, &ir)
+			removeRequest(t, f.cl.Client, "a", e.UUID)
+			f.runPlanAt(t, time.Second)
+			trimStatus(t, f.cl.Client)
+			f.leader = &Arbiter{Ledger: NewLedger()}
+			f.runPlanAt(t, 2*time.Hour)
+			j := loadedJournal(t, f.cl.Client)
 			if ended := j.Entries[0]; ended.Reason != reasonMigrationOutcomeUnknown || ended.CompletedAt.Before(ended.CreatedAt) || !j.records.Requests[e.UUID].Deadline.Equal(deadline) {
 				t.Fatalf("entry %+v, recorded deadline %v; want it ended no earlier than its creation and the real deadline kept", ended, j.records.Requests[e.UUID].Deadline)
 			}
-			health := evacuations[1]
-			health.Reason = policy.ReasonNodeUnhealthy
-			if got := decisionFor(t, clockedPass(t, d, cfg, a, &now, 2*time.Hour+time.Minute, health), "prod/b"); got.DispatchStatus != "submitted" {
+			health := evacuationOf(f.moves[1], policy.ReasonNodeUnhealthy)
+			if got := decisionFor(t, f.runPlanAt(t, 2*time.Hour+time.Minute, health), "prod/b"); got.DispatchStatus != "submitted" {
 				t.Fatalf("health evacuation %+v, want submitted", got)
 			}
 		})
@@ -135,16 +137,16 @@ func TestAShortDeadlineBehindAlfredsClockEndsCleanly(t *testing.T) {
 }
 
 // replaceReplica deletes prod/a's replica and creates its replacement under
-// the same name, with no migration rows; published says whether the
+// the same name with uid and no migration rows; published says whether the
 // consumer has published the replacement's status.
-func replaceReplica(t *testing.T, cl client.Client, published bool) {
+func replaceReplica(t *testing.T, cl client.Client, uid types.UID, published bool) {
 	t.Helper()
 	var ir v1beta1.InferenceReplica
 	getObject(t, cl, "prod", "a-engine", &ir)
 	if err := cl.Delete(context.Background(), &ir); err != nil {
 		t.Fatal(err)
 	}
-	ir.UID, ir.ResourceVersion, ir.Status.Migrations = "replacement", "", nil
+	ir.UID, ir.ResourceVersion, ir.Status.Migrations = uid, "", nil
 	if !published {
 		ir.Status.ObservedGeneration = 0
 	}
@@ -161,52 +163,58 @@ func replaceReplica(t *testing.T, cl client.Client, published bool) {
 func TestARequestOnAReplacedReplicaWaitsForTheImport(t *testing.T) {
 	for _, tc := range []string{"imported", "nothing to import", "status not published"} {
 		t.Run(tc, func(t *testing.T) {
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-			evacuations := evacuations(d, moves)
-			cfg.MaxInFlightMigrations = 1
-			now := testNow
-			d.Now = func() time.Time { return now }
-			clockedPass(t, d, cfg, a, &now, 0, evacuations[0])
-			first := onlyJournalEntry(t, cl.Client)
-			recordStatus(t, cl.Client, first.UUID, v1beta1.MigrationPhaseAccepted, now)
-			removeRequest(t, cl.Client, "a", first.UUID)
-			clockedPass(t, d, cfg, a, &now, time.Minute)
-			replaceReplica(t, cl.Client, tc != "status not published")
+			f := newDomainCase(t, "b")
+			f.d.Simulator = feasibleSimulator(nil)
+			evacuations := evacuationsOf(f.moves, policy.ReasonNodeMaintenance)
+			f.cfg.MaxInFlightMigrations = 1
+			f.runPlanAt(t, 0, evacuations[0])
+			first := onlyJournalEntry(t, f.cl.Client)
+			recordStatus(t, f.cl.Client, first.UUID, v1beta1.MigrationPhaseAccepted, f.now)
+			removeRequest(t, f.cl.Client, "a", first.UUID)
+			f.runPlanAt(t, time.Minute)
+			replaceReplica(t, f.cl.Client, "replacement", tc != "status not published")
 
-			a = &Arbiter{Ledger: NewLedger()}
+			f.leader = &Arbiter{Ledger: NewLedger()}
 			second := func(after time.Duration) Decision {
-				return decisionFor(t, clockedPass(t, d, cfg, a, &now, after, evacuations[1]), "prod/b")
+				return decisionFor(t, f.runPlanAt(t, after, evacuations[1]), "prod/b")
 			}
-			if got := second(3 * time.Hour); got.DispatchStatus == "submitted" {
-				t.Fatalf("second evacuation beside A on a replica not yet imported: %+v, want it withheld", got)
+			requireWithheld(t, second(3*time.Hour), "UnresolvedRequest")
+			if f.cl.patches != 1 {
+				t.Fatalf("patches = %d, want 1", f.cl.patches)
 			}
 			switch tc {
 			case "imported":
 				var ir v1beta1.InferenceReplica
-				getObject(t, cl.Client, "prod", "a-engine", &ir)
+				getObject(t, f.cl.Client, "prod", "a-engine", &ir)
 				deadline := testNow.Add(5*time.Hour + time.Minute)
 				ir.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: first.UUID, Trigger: v1beta1.MigrationTriggerManual, SourceInstance: 0, FromNode: "source",
 					Phase: v1beta1.MigrationPhaseAccepted, Reason: policy.ReasonNodeMaintenance, StartedAt: metav1.NewTime(testNow), Deadline: metav1.NewTime(deadline)}}
-				updateObject(t, cl.Client, &ir)
+				updateObject(t, f.cl.Client, &ir)
 				got := second(3*time.Hour + 2*time.Minute)
-				j := loadedJournal(t, cl.Client)
+				requireRejected(t, got, RejectInFlightCap)
+				if f.cl.patches != 1 {
+					t.Fatalf("patches = %d, want 1", f.cl.patches)
+				}
+				j := loadedJournal(t, f.cl.Client)
 				rec := j.records.Requests[first.UUID]
-				if got.DispatchStatus == "submitted" || j.Entries[0].Phase != dispatchAcknowledged || rec.Replica != "replacement" || !rec.Deadline.Equal(deadline) {
-					t.Fatalf("second evacuation %+v, A %+v, record %+v; want A acknowledged on the replacement with its new deadline", got, j.Entries[0], rec)
+				if j.Entries[0].Phase != dispatchAcknowledged || rec.Replica != "replacement" || !rec.Deadline.Equal(deadline) {
+					t.Fatalf("A %+v, record %+v; want A acknowledged on the replacement with its new deadline", j.Entries[0], rec)
 				}
 			case "nothing to import":
-				if got := second(3*time.Hour + 9*time.Minute); got.DispatchStatus == "submitted" {
-					t.Fatalf("second evacuation before the import settled: %+v, want it withheld", got)
+				requireWithheld(t, second(3*time.Hour+9*time.Minute), "UnresolvedRequest")
+				if f.cl.patches != 1 {
+					t.Fatalf("patches = %d, want 1", f.cl.patches)
 				}
 				got := second(3*time.Hour + 11*time.Minute)
 				// Pruning removes only ended entries.
-				entries := loadedJournal(t, cl.Client).Entries
+				entries := loadedJournal(t, f.cl.Client).Entries
 				if i := slices.IndexFunc(entries, func(e dispatchEntry) bool { return e.UUID == first.UUID }); got.DispatchStatus != "submitted" || i >= 0 && entries[i].Reason != reasonMigrationOutcomeUnknown {
 					t.Fatalf("journal %+v, second evacuation %+v; want A ended and the second submitted", entries, got)
 				}
 			case "status not published":
-				if got := second(4 * time.Hour); got.DispatchStatus == "submitted" {
-					t.Fatalf("second evacuation beside a replacement whose status OME has not published: %+v, want it withheld", got)
+				requireWithheld(t, second(4*time.Hour), "UnresolvedRequest")
+				if f.cl.patches != 1 {
+					t.Fatalf("patches = %d, want 1", f.cl.patches)
 				}
 			}
 		})
@@ -217,18 +225,27 @@ func TestARequestOnAReplacedReplicaWaitsForTheImport(t *testing.T) {
 // whose records hold its deadline and replica, a pass that reads the same
 // status row writes no journal.
 func TestAPassThatChangesNothingWritesNothing(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t)
-	now := testNow
-	d.Now = func() time.Time { return now }
-	clockedPass(t, d, cfg, a, &now, 0, moves[0])
-	first := onlyJournalEntry(t, cl.Client)
-	recordStatus(t, cl.Client, first.UUID, v1beta1.MigrationPhaseAccepted, now)
-	removeRequest(t, cl.Client, "a", first.UUID)
-	clockedPass(t, d, cfg, a, &now, time.Minute)
-	writes := cl.journalWrites
-	clockedPass(t, d, cfg, a, &now, 2*time.Minute)
-	if cl.journalWrites != writes {
-		t.Fatalf("%d journal writes in a pass that changed nothing, want none", cl.journalWrites-writes)
+	f := newDomainCase(t)
+	f.runPlanAt(t, 0, f.moves[0])
+	first := onlyJournalEntry(t, f.cl.Client)
+	recordStatus(t, f.cl.Client, first.UUID, v1beta1.MigrationPhaseAccepted, f.now)
+	removeRequest(t, f.cl.Client, "a", first.UUID)
+	f.runPlanAt(t, time.Minute)
+	j := loadedJournal(t, f.cl.Client)
+	rec := j.records.Requests[first.UUID]
+	if len(j.Entries) != 1 || j.Entries[0].UUID != first.UUID || j.Entries[0].Phase != dispatchAcknowledged {
+		t.Fatalf("before steady pass: entries = %+v, want acknowledged %s", j.Entries, first.UUID)
+	}
+	if rec.Replica != first.IRUID || rec.Deadline == nil || !rec.Deadline.Equal(testNow.Add(2*time.Hour)) {
+		t.Fatalf("before steady pass: record = %+v, want replica %s and 2h deadline", rec, first.IRUID)
+	}
+	writes := f.cl.journalWrites
+	ds := f.runPlanAt(t, 2*time.Minute)
+	if got := decisionFor(t, ds, "prod/a"); got.RequestUUID != first.UUID || got.DispatchStatus != dispatchAcknowledged {
+		t.Fatalf("steady pass decision = %+v, want acknowledged %s", got, first.UUID)
+	}
+	if f.cl.journalWrites != writes {
+		t.Fatalf("%d journal writes in a pass that changed nothing, want none", f.cl.journalWrites-writes)
 	}
 }
 
@@ -243,64 +260,66 @@ func TestARequestOfARetiredComponentEnds(t *testing.T) {
 	for _, state := range []string{"retired", "owner gone", "still in the spec", "retired, a replacement left"} {
 		t.Run(state, func(t *testing.T) {
 			ctx := context.Background()
-			d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-			cfg.Policies.DomainDefragmentation.MaxInFlight = 1
-			now := testNow
-			d.Now = func() time.Time { return now }
+			f := newDomainCase(t, "b")
+			f.cfg.Policies.DomainDefragmentation.MaxInFlight = 1
 			var owner v1beta1.InferenceService
-			getObject(t, cl.Client, "prod", "a", &owner)
+			getObject(t, f.cl.Client, "prod", "a", &owner)
 			owner.Spec.Decoder = &v1beta1.DecoderSpec{}
-			updateObject(t, cl.Client, &owner)
+			updateObject(t, f.cl.Client, &owner)
 			var decoder v1beta1.InferenceReplica
-			getObject(t, cl.Client, "prod", "a-engine", &decoder)
+			getObject(t, f.cl.Client, "prod", "a-engine", &decoder)
 			decoder.Name, decoder.UID, decoder.ResourceVersion, decoder.Spec.Component = "a-decoder", "a-decoder-uid", "", v1beta1.DecoderComponent
-			createObject(t, cl.Client, &decoder)
-			move := moves[0]
+			createObject(t, f.cl.Client, &decoder)
+			move := f.moves[0]
 			move.Component = v1beta1.DecoderComponent
-			e, err := newDispatchEntry(move, owner.UID, decoder.Name, decoder.UID, "fingerprint", now)
+			e, err := newDispatchEntry(move, owner.UID, decoder.Name, decoder.UID, "fingerprint", f.now)
 			if err != nil {
 				t.Fatal(err)
 			}
 			e.LastAttempt, e.Phase = &e.CreatedAt, dispatchSubmitted
-			saveEntryFor(t, cl.Client, e, move.Beneficiary)
-			getObject(t, cl.Client, "prod", "a-decoder", &decoder)
+			saveEntryFor(t, f.cl.Client, e, move.Beneficiary)
+			getObject(t, f.cl.Client, "prod", "a-decoder", &decoder)
 			decoder.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: e.UUID, Trigger: v1beta1.MigrationTriggerManual, SourceInstance: e.Instance, FromNode: e.FromNode,
-				Phase: v1beta1.MigrationPhaseAccepted, StartedAt: metav1.NewTime(now), Deadline: metav1.NewTime(now.Add(2 * time.Hour))}}
-			updateObject(t, cl.Client, &decoder)
-			clockedPass(t, d, cfg, a, &now, time.Minute)
-			if got := onlyJournalEntry(t, cl.Client); got.Phase != dispatchAcknowledged {
+				Phase: v1beta1.MigrationPhaseAccepted, StartedAt: metav1.NewTime(f.now), Deadline: metav1.NewTime(f.now.Add(2 * time.Hour))}}
+			updateObject(t, f.cl.Client, &decoder)
+			f.runPlanAt(t, time.Minute)
+			if got := onlyJournalEntry(t, f.cl.Client); got.Phase != dispatchAcknowledged {
 				t.Fatalf("fixture: %+v, want the decoder's move acknowledged", got)
 			}
 
-			getObject(t, cl.Client, "prod", "a", &owner)
+			getObject(t, f.cl.Client, "prod", "a", &owner)
 			if state != "still in the spec" {
 				owner.Spec.Decoder = nil
-				updateObject(t, cl.Client, &owner)
+				updateObject(t, f.cl.Client, &owner)
 			}
-			if err := cl.Client.Delete(ctx, &decoder); err != nil {
+			if err := f.cl.Client.Delete(ctx, &decoder); err != nil {
 				t.Fatal(err)
 			}
 			switch state {
 			case "owner gone":
-				if err := cl.Client.Delete(ctx, &owner); err != nil {
+				if err := f.cl.Client.Delete(ctx, &owner); err != nil {
 					t.Fatal(err)
 				}
 			case "retired, a replacement left":
 				decoder.UID, decoder.ResourceVersion, decoder.Status.Migrations, decoder.Status.ObservedGeneration = "replacement-decoder-uid", "", nil, 0
-				createObject(t, cl.Client, &decoder)
+				createObject(t, f.cl.Client, &decoder)
 			}
-			a = &Arbiter{Ledger: NewLedger()}
-			clockedPass(t, d, cfg, a, &now, 24*time.Hour)
+			f.leader = &Arbiter{Ledger: NewLedger()}
+			f.runPlanAt(t, 24*time.Hour)
 			fresh := NewLedger()
-			if _, err := d.LoadLedger(ctx, fresh); err != nil {
+			if _, err := f.d.LoadLedger(ctx, fresh); err != nil {
 				t.Fatal(err)
 			}
-			entry := onlyJournalEntry(t, cl.Client)
-			next := decisionFor(t, clockedPass(t, d, cfg, a, &now, 24*time.Hour+time.Minute, moves[1]), "prod/b")
+			entry := onlyJournalEntry(t, f.cl.Client)
+			next := decisionFor(t, f.runPlanAt(t, 24*time.Hour+time.Minute, f.moves[1]), "prod/b")
 			want, ends := map[string]string{"retired": reasonMigrationOutcomeUnknown, "owner gone": reasonRequestOwnerGone}[state]
 			if !ends {
-				if entry.terminal() || len(fresh.PinnedRequests()) != 1 || next.DispatchStatus == "submitted" {
-					t.Fatalf("decoder's request %+v, pins %v, next move %+v; want the request still holding its slot", entry, fresh.PinnedRequests(), next)
+				if entry.Phase != dispatchStalled || entry.Reason != "AcknowledgedStatusMissing" || len(fresh.PinnedRequests()) != 1 {
+					t.Fatalf("decoder's request %+v, pins %v; want stalled AcknowledgedStatusMissing and pinned", entry, fresh.PinnedRequests())
+				}
+				requireRejectedOrWithheld(t, next, RejectInFlightCap)
+				if f.cl.patches != 0 {
+					t.Fatalf("patches = %d, want 0", f.cl.patches)
 				}
 				return
 			}
@@ -315,21 +334,23 @@ func TestARequestOfARetiredComponentEnds(t *testing.T) {
 // imports an acknowledged request again with a later deadline; the entry
 // stays acknowledged, and the records keep the later deadline.
 func TestAFreshDeadlineIsKeptWhileTheRequestStaysAcknowledged(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t)
-	now := testNow
-	d.Now = func() time.Time { return now }
-	clockedPass(t, d, cfg, a, &now, 0, moves[0])
-	e := onlyJournalEntry(t, cl.Client)
-	recordStatus(t, cl.Client, e.UUID, v1beta1.MigrationPhaseAccepted, now)
-	removeRequest(t, cl.Client, "a", e.UUID)
-	clockedPass(t, d, cfg, a, &now, time.Minute)
+	f := newDomainCase(t)
+	f.runPlanAt(t, 0, f.moves[0])
+	e := onlyJournalEntry(t, f.cl.Client)
+	recordStatus(t, f.cl.Client, e.UUID, v1beta1.MigrationPhaseAccepted, f.now)
+	removeRequest(t, f.cl.Client, "a", e.UUID)
+	f.runPlanAt(t, time.Minute)
+	j := loadedJournal(t, f.cl.Client)
+	if rec := j.records.Requests[e.UUID]; j.Entries[0].Phase != dispatchAcknowledged || rec.Deadline == nil || !rec.Deadline.Equal(testNow.Add(2*time.Hour)) {
+		t.Fatalf("before update: entry %+v, record deadline %v; want acknowledged with initial 2h deadline", j.Entries[0], rec.Deadline)
+	}
 	var ir v1beta1.InferenceReplica
-	getObject(t, cl.Client, "prod", "a-engine", &ir)
+	getObject(t, f.cl.Client, "prod", "a-engine", &ir)
 	later := metav1.NewTime(testNow.Add(5 * time.Hour))
 	ir.Status.Migrations[0].Deadline = later
-	updateObject(t, cl.Client, &ir)
-	clockedPass(t, d, cfg, a, &now, 2*time.Minute)
-	j := loadedJournal(t, cl.Client)
+	updateObject(t, f.cl.Client, &ir)
+	f.runPlanAt(t, 2*time.Minute)
+	j = loadedJournal(t, f.cl.Client)
 	if rec := j.records.Requests[e.UUID]; j.Entries[0].Phase != dispatchAcknowledged || rec.Deadline == nil || !rec.Deadline.Equal(later.Time) {
 		t.Fatalf("entry %+v, record deadline %v; want it acknowledged with deadline %v", j.Entries[0], rec.Deadline, later.Time)
 	}
@@ -343,46 +364,49 @@ func TestAFreshDeadlineIsKeptWhileTheRequestStaysAcknowledged(t *testing.T) {
 // for the import's settle time from when Alfred first reads it published,
 // whatever it reads in between; only then does it end as not acknowledged.
 func TestARequestNeverSeenAcknowledgedWaitsForTheImport(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	evacuations := evacuations(d, moves)
-	d.Options.APIVersion = "v1"
-	cfg.MaxInFlightMigrations = 1
-	now := testNow
-	d.Now = func() time.Time { return now }
-	clockedPass(t, d, cfg, a, &now, 0, evacuations[0])
-	first := onlyJournalEntry(t, cl.Client)
-	removeRequest(t, cl.Client, "a", first.UUID)
-	replaceReplica(t, cl.Client, false)
+	f := newDomainCase(t, "b")
+	f.d.Simulator = feasibleSimulator(nil)
+	evacuations := evacuationsOf(f.moves, policy.ReasonNodeMaintenance)
+	f.d.Options.APIVersion = "v1"
+	f.cfg.MaxInFlightMigrations = 1
+	f.runPlanAt(t, 0, evacuations[0])
+	first := onlyJournalEntry(t, f.cl.Client)
+	removeRequest(t, f.cl.Client, "a", first.UUID)
+	replaceReplica(t, f.cl.Client, "replacement", false)
 
-	a = &Arbiter{Ledger: NewLedger()}
+	f.leader = &Arbiter{Ledger: NewLedger()}
 	entry := func() dispatchEntry {
-		entries := loadedJournal(t, cl.Client).Entries
-		return entries[slices.IndexFunc(entries, func(e dispatchEntry) bool { return e.UUID == first.UUID })]
+		t.Helper()
+		return journalEntry(t, f.cl.Client, first.UUID)
 	}
 	held := func(after time.Duration) {
 		t.Helper()
-		got := decisionFor(t, clockedPass(t, d, cfg, a, &now, after, evacuations[1]), "prod/b")
-		if e := entry(); got.DispatchStatus == "submitted" || e.Phase != dispatchStalled {
-			t.Fatalf("%s in: A %+v, second evacuation %+v; want A stalled with its slot while OME may import it", after, e, got)
+		got := decisionFor(t, f.runPlanAt(t, after, evacuations[1]), "prod/b")
+		if e := entry(); e.Phase != dispatchStalled || e.Reason != "ReplicaUnavailable" {
+			t.Fatalf("%s in: A %+v, want stalled ReplicaUnavailable", after, e)
+		}
+		requireWithheld(t, got, "UnresolvedRequest")
+		if f.cl.patches != 1 {
+			t.Fatalf("%s in: patches = %d, want 1", after, f.cl.patches)
 		}
 	}
 	held(3 * time.Minute)
 	// OME publishes the replacement's status thirteen minutes in.
 	var ir v1beta1.InferenceReplica
-	getObject(t, cl.Client, "prod", "a-engine", &ir)
+	getObject(t, f.cl.Client, "prod", "a-engine", &ir)
 	ir.Status.ObservedGeneration = ir.Generation
-	updateObject(t, cl.Client, &ir)
+	updateObject(t, f.cl.Client, &ir)
 	held(13 * time.Minute)
 	// The replacement scales: its status is behind its spec, which does
 	// not start the settle time again, and nothing ends while it is.
-	getObject(t, cl.Client, "prod", "a-engine", &ir)
+	getObject(t, f.cl.Client, "prod", "a-engine", &ir)
 	ir.Generation++
-	updateObject(t, cl.Client, &ir)
+	updateObject(t, f.cl.Client, &ir)
 	held(18 * time.Minute)
 	held(13*time.Minute + replicaImportSettle)
 	ir.Status.ObservedGeneration = ir.Generation
-	updateObject(t, cl.Client, &ir)
-	clockedPass(t, d, cfg, a, &now, 14*time.Minute+replicaImportSettle, evacuations[1])
+	updateObject(t, f.cl.Client, &ir)
+	f.runPlanAt(t, 14*time.Minute+replicaImportSettle, evacuations[1])
 	if e := entry(); e.Phase != dispatchFailed || e.Reason != reasonRequestNotAcknowledged {
 		t.Fatalf("after the import settled: A %+v, want it ended %s", e, reasonRequestNotAcknowledged)
 	}
@@ -393,30 +417,23 @@ func TestARequestNeverSeenAcknowledgedWaitsForTheImport(t *testing.T) {
 // OME may import A into the newer one: the settle time counts from the first
 // published read of that one.
 func TestASecondReplacementStartsTheImportWaitAgain(t *testing.T) {
-	d, cl, _, moves, cfg, a := domainMovesFixture(t, "b")
-	evacuations := evacuations(d, moves)
-	d.Options.APIVersion = "v1"
-	now := testNow
-	d.Now = func() time.Time { return now }
-	clockedPass(t, d, cfg, a, &now, 0, evacuations[0])
-	first := onlyJournalEntry(t, cl.Client)
-	removeRequest(t, cl.Client, "a", first.UUID)
-	replaceReplica(t, cl.Client, true)
-	clockedPass(t, d, cfg, a, &now, 3*time.Minute)
+	f := newDomainCase(t, "b")
+	f.d.Simulator = feasibleSimulator(nil)
+	evacuations := evacuationsOf(f.moves, policy.ReasonNodeMaintenance)
+	f.d.Options.APIVersion = "v1"
+	f.runPlanAt(t, 0, evacuations[0])
+	first := onlyJournalEntry(t, f.cl.Client)
+	removeRequest(t, f.cl.Client, "a", first.UUID)
+	replaceReplica(t, f.cl.Client, "replacement", true)
+	f.runPlanAt(t, 3*time.Minute)
 
-	var ir v1beta1.InferenceReplica
-	getObject(t, cl.Client, "prod", "a-engine", &ir)
-	if err := cl.Client.Delete(context.Background(), &ir); err != nil {
-		t.Fatal(err)
-	}
-	ir.UID, ir.ResourceVersion = "second-replacement", ""
-	createObject(t, cl.Client, &ir)
+	replaceReplica(t, f.cl.Client, "second-replacement", true)
 	for _, tc := range []struct {
 		after time.Duration
 		want  string
 	}{{12 * time.Minute, dispatchStalled}, {21 * time.Minute, dispatchStalled}, {12*time.Minute + replicaImportSettle, dispatchFailed}} {
-		clockedPass(t, d, cfg, a, &now, tc.after)
-		if e := onlyJournalEntry(t, cl.Client); e.Phase != tc.want {
+		f.runPlanAt(t, tc.after)
+		if e := onlyJournalEntry(t, f.cl.Client); e.Phase != tc.want {
 			t.Fatalf("%s in, the second replacement first read at 12 minutes: A %+v, want it %s", tc.after, e, tc.want)
 		}
 	}

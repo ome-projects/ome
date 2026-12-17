@@ -1242,17 +1242,31 @@ func TestDispatcherRequestsAVersion2MoveOnlyWithMigrationAPIV2(t *testing.T) {
 				t.Fatal(err)
 			}
 			if version == "v1" {
-				if got.Admitted || got.Reason != RejectMigrationAPIVersion || cl.patches != 0 || cl.journalWrites != 0 || len(j.Entries) != 0 {
-					t.Fatalf("version 2 move with API v1: %+v patches=%d journal writes=%d, want rejected %s and nothing written", got, cl.patches, cl.journalWrites, RejectMigrationAPIVersion)
+				requireRejected(t, got, RejectMigrationAPIVersion)
+				if cl.patches != 0 {
+					t.Errorf("patches = %d, want 0", cl.patches)
+				}
+				if cl.journalWrites != 0 || len(j.Entries) != 0 {
+					t.Errorf("journal writes = %d, entries = %d; want none", cl.journalWrites, len(j.Entries))
 				}
 				return
 			}
-			if got.DispatchStatus != "submitted" || cl.patches != 1 || len(j.Entries) != 1 {
-				t.Fatalf("version 2 move with API v2: %+v patches=%d, want submitted once", got, cl.patches)
+			if got.DispatchStatus != dispatchSubmitted {
+				t.Fatalf("decision = %+v, want submitted", got)
 			}
-			req, err := requestForEntry(j.Entries[0])
-			if err != nil || req.SchemaVersion != "v2" || req.RequiredTarget == nil || req.RequiredTarget.Values[0] != "target-zone" || req.PlacementTimeoutSeconds != 300 {
-				t.Fatalf("written request = %+v, %v; want version 2 with the required target and timeout", req, err)
+			if cl.patches != 1 {
+				t.Errorf("patches = %d, want 1", cl.patches)
+			}
+			if len(j.Entries) != 1 {
+				t.Fatalf("journal entries = %d, want 1", len(j.Entries))
+			}
+			req := decodeEntryRequest(t, j.Entries[0])
+			if req.SchemaVersion != "v2" {
+				t.Errorf("version = %q, want v2", req.SchemaVersion)
+			}
+			assertRequiredTarget(t, req, "topology.kubernetes.io/zone", "target-zone")
+			if req.PlacementTimeoutSeconds != 300 {
+				t.Errorf("timeout = %d, want 300", req.PlacementTimeoutSeconds)
 			}
 		})
 	}
