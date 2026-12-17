@@ -328,15 +328,20 @@ func (d *Dispatcher) observeStatus(e *dispatchEntry, rec *requestRecord, m *v1be
 			e.Reason = reasonPlacementTimeout
 		}
 	case v1beta1.MigrationPhaseAccepted, v1beta1.MigrationPhaseSurgePending, v1beta1.MigrationPhaseSurgeReady, v1beta1.MigrationPhaseDraining:
-		if m.Deadline.IsZero() || !m.Deadline.After(m.StartedAt.Time) || m.CompletedAt != nil {
+		// The consumer clears the deadline while the Component is paused.
+		paused := m.Deadline.IsZero()
+		if !paused && !m.Deadline.After(m.StartedAt.Time) || m.CompletedAt != nil {
 			d.stallAfterDeadline(e, reasonMigrationStatusInvalid)
 			return
 		}
 		e.acknowledge(m.StartedAt.Time)
-		deadline := m.Deadline.Time
-		rec.Deadline = &deadline
 		e.Phase = dispatchAcknowledged
 		e.Reason = reasonUUIDStatusObserved
+		if paused {
+			return
+		}
+		deadline := m.Deadline.Time
+		rec.Deadline = &deadline
 		if d.now().After(m.Deadline.Time) {
 			e.Phase = dispatchStalled
 			e.Reason = reasonConsumerDeadlineExceeded

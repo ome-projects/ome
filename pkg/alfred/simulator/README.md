@@ -113,7 +113,8 @@ hour.
   `stalled` (`AcknowledgedStatusMissing`, or `ConsumerDeadlineExceeded` past the
   deadline on its row), remains unresolved and blocks new requests of its kind.
   Late terminal status can resolve it, from any replica of its component its
-  owner controls.
+  owner controls. An open status row with no deadline belongs to a paused
+  Component, whose clock the consumer stops: the request stays acknowledged.
 - Owner gone: once its owner and its replica are both gone it ends as `failed`,
   reason `RequestOwnerGone`: no outcome is counted and nothing is held off.
 - Outcome unknown: the consumer ends every migration by the deadline on its

@@ -316,6 +316,31 @@ func TestThePreflightReplaySeesTheTargetHoldoffs(t *testing.T) {
 	}
 }
 
+// TestAPausedMoveStaysAcknowledged: the consumer clears an open migration's
+// deadline while its Component is paused. A deadline before the start is
+// still invalid status.
+func TestAPausedMoveStaysAcknowledged(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		deadline      metav1.Time
+		phase, reason string
+	}{
+		{"cleared by a pause", metav1.Time{}, dispatchAcknowledged, reasonUUIDStatusObserved},
+		{"before the start", metav1.NewTime(testNow.Add(-time.Hour)), dispatchStalled, reasonMigrationStatusInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cl, snap, _, cfg, a := pinnedFixture(t, false)
+			endDomainMove(t, cl.Client, targetZone, "", testNow, func(m *v1beta1.MigrationStatus) {
+				m.Phase, m.CompletedAt, m.Deadline = v1beta1.MigrationPhaseSurgePending, nil, tc.deadline
+			})
+			d.Execute(context.Background(), snap, nil, cfg, a)
+			if got := onlyJournalEntry(t, cl.Client); got.Phase != tc.phase || got.Reason != tc.reason {
+				t.Fatalf("entry %+v: want %s, %s", got, tc.phase, tc.reason)
+			}
+		})
+	}
+}
+
 // TestAnEarlierMigrationsRowIsNotTheRequestsOutcome: the replica keeps the
 // row of an earlier migration of the same Instance beside the request's own.
 func TestAnEarlierMigrationsRowIsNotTheRequestsOutcome(t *testing.T) {
