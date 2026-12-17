@@ -12,7 +12,7 @@ import (
 // pod / EndpointSlice watch handlers all read the same constants.
 const (
 	LabelManagedBy           = "ome.io/managed-by"
-	LabelInstanceIdx         = "ome.io/instance-index"
+	LabelInstanceIdx         = constants.OMEInstanceIndexLabel
 	LabelInstanceIncarnation = "ome.io/instance-incarnation"
 	LabelRunner              = "ome.io/runner"
 	LabelRevisionHash        = "ome.io/revision-hash"

@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 )
 
 // These are public labels stamped on OMENative Pods. They intentionally live
@@ -20,7 +21,7 @@ const (
 	labelInferenceService    = "ome.io/inferenceservice"
 	labelComponent           = "component"
 	labelManagedBy           = "ome.io/managed-by"
-	labelInstanceIndex       = "ome.io/instance-index"
+	labelInstanceIndex       = constants.OMEInstanceIndexLabel
 	labelInstanceIncarnation = "ome.io/instance-incarnation"
 	labelRunner              = "ome.io/runner"
 	labelRevisionHash        = "ome.io/revision-hash"

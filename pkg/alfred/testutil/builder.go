@@ -64,6 +64,21 @@ func NodeUnhealthy(conditions ...string) NodeOption {
 // NodeCordoned marks the node cordoned.
 func NodeCordoned() NodeOption { return func(n *snapshot.Node) { n.Cordoned = true } }
 
+// NodeNotReady marks the node's Ready condition as not True.
+func NodeNotReady() NodeOption { return func(n *snapshot.Node) { n.NotReady = true } }
+
+// NodeTainted adds NoSchedule or NoExecute taints, each written as
+// key=value:effect.
+func NodeTainted(taints ...string) NodeOption {
+	return func(n *snapshot.Node) {
+		for _, taint := range taints {
+			key, rest, _ := strings.Cut(taint, "=")
+			value, effect, _ := strings.Cut(rest, ":")
+			n.HardTaints = append(n.HardTaints, corev1.Taint{Key: key, Value: value, Effect: corev1.TaintEffect(effect)})
+		}
+	}
+}
+
 // NodePreemptible marks the node spot/preemptible.
 func NodePreemptible() NodeOption { return func(n *snapshot.Node) { n.Preemptible = true } }
 

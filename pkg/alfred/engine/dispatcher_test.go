@@ -377,7 +377,7 @@ func TestDispatcherRetainsLongCooldownAcrossUnrelatedDispatchAndRestart(t *testi
 			if len(restored.Entries) != 2 || restored.Entries[0].UUID != entry.UUID {
 				t.Fatalf("still-needed cooldown history was pruned: %+v", restored.Entries)
 			}
-			if !journalNodeCooling(restored, "earlier-target", 2*time.Hour, testNow, nil) {
+			if !journalNodeCooling(restored, "earlier-target", 2*time.Hour, testNow, nil, policy.ReasonFragmentation) {
 				t.Fatal("restart lost node cooldown history")
 			}
 		})
@@ -1184,4 +1184,90 @@ func setCheckpoint(t *testing.T, cm *corev1.ConfigMap, cp breakerCheckpoint) {
 		t.Fatal(err)
 	}
 	cm.Annotations[dispatchBreakerAnnotation] = raw
+}
+
+func TestAJournalledDomainMoveKeepsItsPolicy(t *testing.T) {
+	entry := journalMove(t, "prod/a", "source", policy.ReasonDomainFragmentation, false, testNow)
+	if got := entryCandidate(entry); got.Policy != "domaindefragmentation" || got.Reason != policy.ReasonDomainFragmentation {
+		t.Fatalf("candidate = policy %q, reason %q; want the domain defragmentation policy and reason", got.Policy, got.Reason)
+	}
+}
+
+// TestDispatcherAcceptsMigrationAPIV2 checks version 2 is a superset of
+// version 1: a v2 dispatcher submits an ordinary move, and its policy replay
+// sees the configured wire version.
+func TestDispatcherAcceptsMigrationAPIV2(t *testing.T) {
+	for _, version := range []string{"v1", "v2", "v3"} {
+		t.Run(version, func(t *testing.T) {
+			d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+			d.Options.APIVersion = version
+			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+			got := decisionFor(t, decisions, "prod/a")
+			if version == "v3" {
+				if got.DispatchReason != "ExecutionDisabled" || cl.patches != 0 {
+					t.Fatalf("unsupported API version: %+v patches=%d, want withheld ExecutionDisabled", got, cl.patches)
+				}
+				return
+			}
+			if got.DispatchStatus != "submitted" || cl.patches != 1 {
+				t.Fatalf("ordinary move with API %s: %+v patches=%d, want submitted once", version, got, cl.patches)
+			}
+			fresh, err := d.freshObservation(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fresh.OMENativeExecutor.Available || fresh.OMENativeExecutor.WireVersion != version {
+				t.Fatalf("replay executor state = %+v, want available with wire version %s", fresh.OMENativeExecutor, version)
+			}
+		})
+	}
+}
+
+// TestDispatcherRequestsAVersion2MoveOnlyWithMigrationAPIV2: with migration
+// API v1 a move with a required target is rejected and nothing is written;
+// with v2 it is written as a version 2 request.
+func TestDispatcherRequestsAVersion2MoveOnlyWithMigrationAPIV2(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+			c.RequiredTarget = &snapshot.MigrationTarget{TopologyKey: "topology.kubernetes.io/zone", Values: []string{"target-zone"}}
+			c.PlacementTimeout = 5 * time.Minute
+			d.Policies = []policy.Policy{&stubPolicy{out: []policy.Candidate{c}}}
+			d.Options.APIVersion = version
+			snap.OMENativeExecutor = snapshot.OMENativeExecutorState{Available: true, WireVersion: version}
+			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+			got := decisionFor(t, decisions, "prod/a")
+			_, j, err := loadDispatchJournal(context.Background(), cl.Client, "ome")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if version == "v1" {
+				requireRejected(t, got, RejectMigrationAPIVersion)
+				if cl.patches != 0 {
+					t.Errorf("patches = %d, want 0", cl.patches)
+				}
+				if cl.journalWrites != 0 || len(j.Entries) != 0 {
+					t.Errorf("journal writes = %d, entries = %d; want none", cl.journalWrites, len(j.Entries))
+				}
+				return
+			}
+			if got.DispatchStatus != dispatchSubmitted {
+				t.Fatalf("decision = %+v, want submitted", got)
+			}
+			if cl.patches != 1 {
+				t.Errorf("patches = %d, want 1", cl.patches)
+			}
+			if len(j.Entries) != 1 {
+				t.Fatalf("journal entries = %d, want 1", len(j.Entries))
+			}
+			req := decodeEntryRequest(t, j.Entries[0])
+			if req.SchemaVersion != "v2" {
+				t.Errorf("version = %q, want v2", req.SchemaVersion)
+			}
+			assertRequiredTarget(t, req, "topology.kubernetes.io/zone", "target-zone")
+			if req.PlacementTimeoutSeconds != 300 {
+				t.Errorf("timeout = %d, want 300", req.PlacementTimeoutSeconds)
+			}
+		})
+	}
 }

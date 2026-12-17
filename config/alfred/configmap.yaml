@@ -20,10 +20,13 @@ data:
     decisionLoopInterval: 5m
     observationLoopInterval: 30s
     # Fresh supplemental passes; never interrupt or postpone cadence ([] disables).
+    # Triggers: NodeConditionChange, NodeMaintenanceChange, GangWaiting (a gang
+    # starts to wait for a topology domain), MigrationEnded (a move Alfred
+    # requested ends).
     earlyTickOn: [NodeConditionChange, NodeMaintenanceChange]
 
     # A move Alfred places needs a scheduler simulation before execution; a move
-    # onto a new TPU slice needs none. Profiles are keyed by
+    # onto a new TPU slice or with a required target needs none. Profiles are keyed by
     # the effective replacement Pod schedulerName. Workers are opt-in through
     # trusted startup configuration and only produce recommendations. Defaults
     # remain empty and no profile can enable migration execution.
@@ -79,6 +82,31 @@ data:
         drainDeadlineMinutes: 240
         fenceSettleSeconds: 60
         fenceFailureBackoffMinutes: 1440
+      # Topology-domain defragmentation (OEP-0008.2). It reports the plan of
+      # Instance moves that make room for large gangs. With execute, in
+      # execute mode with --migration-api-version=v2, it also requests the
+      # moves a waiting gang needs; add GangWaiting and MigrationEnded to
+      # earlyTickOn then. topologyKey is the node label the scheduler places
+      # gangs by.
+      domainDefragmentation:
+        enabled: false
+        topologyKey: ""
+        gangSizes: [16, 8, 4, 2]
+        maxMoves: 10
+        maxMovesPerWorkload: 1
+        # A node whose accelerator pods all run outside OME below this
+        # priority counts as free, and only Instances at or above it are
+        # planned.
+        # reclaimableBelowPriority: 0
+        execute: false
+        # A requested move whose replacement is not placed in its domain in
+        # this time fails, and holds that domain off for an hour (30-7200).
+        placementTimeoutSeconds: 300
+        # Requested moves at once, and in any hour.
+        maxInFlight: 3
+        maxMovesPerHour: 20
+        # Domains freed for one waiting gang in a day.
+        maxDomainsPerGang: 2
 
     # Per-workload defaults; annotations on an InferenceService win over these.
     defaultMovable: true

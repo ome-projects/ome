@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -66,6 +67,10 @@ type Reporter struct {
 	// cmMissingLogged dedups the missing-ConfigMap log.
 	cmMissingLogged bool
 
+	// plannedMoves dedups the Event of a planned domain move: a move that
+	// stays in the plan is reported once, not on every pass.
+	plannedMoves map[string]bool
+
 	// nodeSignals dedups node remediation signals across decision loops (a
 	// flapping condition must not spam fresh signals): node name → the
 	// condition fingerprint last signaled. Policy #2 drives this.
@@ -118,6 +123,8 @@ type recommendationView struct {
 // provide observation evidence; report time never advances node lifecycle.
 func (r *Reporter) ReportCycle(ctx context.Context, candidates []policy.Candidate, decisions []Decision, cfg *config.Config, now time.Time, observedAt ...time.Time) {
 	record := cycleRecord{Timestamp: now, Mode: cfg.Mode}
+	planning := map[string]bool{}
+	defer func() { r.plannedMoves = planning }()
 	var markers []*policy.NodeRemediation
 	workloadCandidates := make([]policy.Candidate, 0, len(candidates))
 	for _, c := range candidates {
@@ -170,7 +177,7 @@ func (r *Reporter) ReportCycle(ctx context.Context, candidates []policy.Candidat
 		}
 		if !c.Executable {
 			view.Outcome = OutcomeAdvisory
-			r.reportAdvisory(c)
+			r.reportAdvisory(c, planning)
 			record.Recommendations = append(record.Recommendations, view)
 			continue
 		}
@@ -204,7 +211,19 @@ func (r *Reporter) ReportCycle(ctx context.Context, candidates []policy.Candidat
 	}
 }
 
-func (r *Reporter) reportAdvisory(c policy.Candidate) {
+func (r *Reporter) reportAdvisory(c policy.Candidate, planning map[string]bool) {
+	if c.AdvisoryReason == policy.AdvisoryDomainMovePlanned {
+		key := candidateKey(c) + "|" + strings.Join(c.HintTargetNodes, ",")
+		planning[key] = true
+		if r.plannedMoves[key] {
+			return
+		}
+		r.event(c, corev1.EventTypeNormal, policy.AdvisoryDomainMovePlanned,
+			"Moving %s instance %d off node %s onto free nodes such as %s is part of a plan to make room for an instance that needs more nodes. "+
+				"The plan may need other moves too. Alfred only reports it and requests no move.",
+			c.Component, c.Instance, c.FromNode, strings.Join(c.HintTargetNodes, ", "))
+		return
+	}
 	// An instance without GPUs, such as a TPU instance, has no GPU footprint
 	// to report.
 	footprint := ""
@@ -228,7 +247,10 @@ func (r *Reporter) reportAdmitted(c policy.Candidate, d Decision, cfg *config.Co
 		reason, note = "RecommendationWithheld", "recommend-only: not dispatched"
 	}
 	target := d.Target
-	if target == "" {
+	switch {
+	case c.RequiredTarget != nil:
+		target = fmt.Sprintf("a node where %s is %s", c.RequiredTarget.TopologyKey, strings.Join(c.RequiredTarget.Values, " or "))
+	case target == "":
 		target = "scheduler's choice"
 	}
 	r.event(c, corev1.EventTypeNormal, reason,

@@ -66,10 +66,14 @@ simulation:
   configMapName: ""
   timeout: 10s
 
-# Operator opt-in to the existing OME v1 migration API. Requires a verified
-# Kubernetes admission guard. Without simulation.configMapName, only moves onto
-# a new TPU slice (tpuSliceMigrationEnabled), which need no scheduler
-# simulation, are dispatched; other moves are withheld.
+# Operator opt-in to the OME migration API: v1, or v2 when the consumer also
+# accepts version 2 requests (a required target and a placement timeout), which
+# domain defragmentation needs to request moves. This repository's controller
+# does not accept version 2 yet. Requires a verified
+# Kubernetes admission guard. Without simulation.configMapName, only moves that
+# need no scheduler simulation are dispatched: moves onto a new TPU slice
+# (tpuSliceMigrationEnabled) and moves with a required target. Other moves are
+# withheld.
 migration:
   apiVersion: ""
   acknowledgementTimeout: 2m
@@ -100,15 +104,17 @@ alfredConfig:
   mode: recommend-only
 
   # Named events request fresh supplemental passes without interrupting a pass
-  # or postponing the regular deadline ([] disables).
+  # or postponing the regular deadline ([] disables): NodeConditionChange,
+  # NodeMaintenanceChange, GangWaiting (a gang starts to wait for a topology
+  # domain) and MigrationEnded (a move Alfred requested ends).
   decisionLoopInterval: 5m
   observationLoopInterval: 30s
   earlyTickOn: [NodeConditionChange, NodeMaintenanceChange]
 
   # A move Alfred places needs a scheduler simulation before execution; a move
-  # onto a new TPU slice needs none. Profiles are keyed by
+  # onto a new TPU slice or with a required target needs none. Profiles are keyed by
   # the effective replacement Pod schedulerName. Execution also requires
-  # migration.apiVersion=v1 and the verified admission guard. The shipped default
+  # migration.apiVersion (v1 or v2) and the verified admission guard. The shipped default
   # is intentionally empty. Copy the exact worker --print-profile identity:
   # profiles:
   #   default-scheduler:
@@ -175,6 +181,31 @@ alfredConfig:
       drainDeadlineMinutes: 240
       fenceSettleSeconds: 60
       fenceFailureBackoffMinutes: 1440
+    # Topology-domain defragmentation: plans the Instance moves that leave
+    # more domains, such as racks, with room for a large gang, and reports
+    # the plan. With execute, in execute mode with migration.apiVersion v2,
+    # it also requests the moves a waiting gang needs; add GangWaiting and
+    # MigrationEnded to earlyTickOn then. topologyKey is the node label the
+    # scheduler places gangs by. gangSizes are in nodes. See OEP-0008.2.
+    domainDefragmentation:
+      enabled: false
+      topologyKey: ""
+      gangSizes: [16, 8, 4, 2]
+      maxMoves: 10
+      maxMovesPerWorkload: 1
+      # A node whose accelerator pods all run outside OME below this priority
+      # counts as free, and only Instances at or above it are planned. Unset,
+      # only a node with no accelerator pod is free.
+      # reclaimableBelowPriority: 0
+      execute: false
+      # A requested move whose replacement is not placed in its domain in
+      # this time fails, and holds that domain off for an hour (30-7200).
+      placementTimeoutSeconds: 300
+      # Requested moves at once, and in any hour.
+      maxInFlight: 3
+      maxMovesPerHour: 20
+      # Domains freed for one waiting gang in a day.
+      maxDomainsPerGang: 2
 
   # Per-workload defaults; alfred.ome.io/* annotations on an
   # InferenceService win over these.

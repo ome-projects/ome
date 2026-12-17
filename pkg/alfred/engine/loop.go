@@ -34,10 +34,13 @@ type MigrationDispatcher interface {
 	Execute(context.Context, *snapshot.ClusterSnapshot, []policy.Candidate, *config.Config, *Arbiter) ([]policy.Candidate, []Decision)
 }
 
-// holdoffRefresher is the optional half of a MigrationDispatcher that reads
-// the holdoffs of failed defragmentation moves into the Ledger.
-type holdoffRefresher interface {
-	RefreshHoldoffs(context.Context, *Ledger) (bool, error)
+// earlyPassInterval is the least time between the starts of two early passes.
+const earlyPassInterval = 30 * time.Second
+
+// ledgerLoader is the optional half of a MigrationDispatcher that loads the
+// Ledger from its journal.
+type ledgerLoader interface {
+	LoadLedger(context.Context, *Ledger) (bool, error)
 }
 
 // DecisionLoop is the leader-only decision Runnable: policies → optional
@@ -65,7 +68,8 @@ type DecisionLoop struct {
 
 	// EarlyTick requests a fresh supplemental pass without postponing the
 	// regular deadline or interrupting a running pass. The channel has capacity
-	// one so event storms coalesce.
+	// one so event storms coalesce, and a signal less than earlyPassInterval
+	// after the start of the last early pass waits until then.
 	EarlyTick <-chan struct{}
 
 	// timerClock drives the regular decision timer. Nil uses the real clock.
@@ -107,35 +111,63 @@ func (l *DecisionLoop) Start(ctx context.Context) error {
 		armedAt = clk.Now()
 		timer.Reset(interval)
 	}
-	for {
+	// held is set while an early signal waits for earlyPassInterval to pass.
+	var held clock.Timer
+	var earlyStarted time.Time
+	unhold := func() bool {
+		if held == nil {
+			return false
+		}
+		held.Stop()
+		held = nil
+		return true
+	}
+	runEarlyPass := func() {
+		// The timer may become ready either just before the early signal or
+		// while its refresh is in flight. Drain it in either case and count the
+		// fresh attempt as the regular pass; otherwise leave the still-running
+		// timer completely untouched.
+		regularDue := false
 		select {
-		case <-ctx.Done():
-			return nil
 		case <-timer.C():
-			l.runRegularPass(ctx)
-			resetCadence()
-		case <-l.EarlyTick:
-			// The timer may become ready either just before the early signal or
-			// while its refresh is in flight. Drain it in either case and count the
-			// fresh attempt as the regular pass; otherwise leave the still-running
-			// timer completely untouched.
-			regularDue := false
+			regularDue = true
+		default:
+		}
+		earlyStarted = clk.Now()
+		l.runFreshDecisionLogged(ctx)
+		if !regularDue {
 			select {
 			case <-timer.C():
 				regularDue = true
 			default:
 			}
-			l.runFreshDecisionLogged(ctx)
-			if !regularDue {
-				select {
-				case <-timer.C():
-					regularDue = true
-				default:
-				}
+		}
+		if regularDue {
+			resetCadence()
+		}
+	}
+	for {
+		early, release := l.EarlyTick, (<-chan time.Time)(nil)
+		if held != nil {
+			early, release = nil, held.C()
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-timer.C():
+			l.runRegularPass(ctx, unhold())
+			resetCadence()
+		case <-early:
+			if wait := earlyStarted.Add(earlyPassInterval).Sub(clk.Now()); wait > 0 {
+				held = clk.NewTimer(wait)
+				continue
 			}
-			if regularDue {
-				resetCadence()
-			}
+			runEarlyPass()
+		case <-release:
+			held = nil
+			// The held pass covers a signal that came while it waited.
+			l.takeEarlyTick()
+			runEarlyPass()
 		case <-changed:
 			changed = l.Store.Changed()
 			next := l.Store.Get().DecisionLoopInterval.Duration
@@ -154,7 +186,7 @@ func (l *DecisionLoop) Start(ctx context.Context) error {
 			if wait := armedAt.Add(interval).Sub(clk.Now()); wait > 0 {
 				timer.Reset(wait)
 			} else {
-				l.runRegularPass(ctx)
+				l.runRegularPass(ctx, unhold())
 				resetCadence()
 			}
 		}
@@ -162,10 +194,10 @@ func (l *DecisionLoop) Start(ctx context.Context) error {
 }
 
 // runRegularPass runs the pass owed at a regular deadline. An early signal
-// already pending is folded into one fresh pass; a failed refresh skips that
-// pass, but the consumed deadline still resets normal cadence.
-func (l *DecisionLoop) runRegularPass(ctx context.Context) {
-	if l.takeEarlyTick() {
+// already pending, or held, is folded into one fresh pass; a failed refresh
+// skips that pass, but the consumed deadline still resets normal cadence.
+func (l *DecisionLoop) runRegularPass(ctx context.Context, held bool) {
+	if l.takeEarlyTick() || held {
 		l.runFreshDecisionLogged(ctx)
 	} else {
 		l.RunOnce(ctx)
@@ -209,7 +241,7 @@ func (l *DecisionLoop) RunOnce(ctx context.Context) {
 		return
 	}
 	cfg := l.Store.Get()
-	snap = l.withMoveHoldoffs(ctx, snap)
+	snap = l.withJournal(ctx, snap)
 
 	l.Reporter.ReportOMENativeState(snap.OMENativeExecutor.Available)
 	l.Cordoner.Reconcile(ctx, snap, cfg)
@@ -262,20 +294,23 @@ func (l *DecisionLoop) decisionClock() clock.Clock {
 	return l.timerClock
 }
 
-// withMoveHoldoffs adds the holdoffs of failed defragmentation moves to snap,
+// withJournal adds the holdoffs of failed defragmentation moves to snap,
 // so the fencer, the policies and the dispatcher's replay judge a held-off
-// Instance alike, on a new leader's first pass too. Without a dispatcher that
-// keeps a journal, nothing is held off.
-func (l *DecisionLoop) withMoveHoldoffs(ctx context.Context, snap *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
-	r, ok := l.Dispatcher.(holdoffRefresher)
+// Instance alike, on a new leader's first pass too, the moves requested for
+// each beneficiary, and the targets held off after a placement timeout.
+// Without a dispatcher that keeps a journal, nothing is held off and nothing
+// was requested.
+func (l *DecisionLoop) withJournal(ctx context.Context, snap *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+	r, ok := l.Dispatcher.(ledgerLoader)
 	if !ok || l.Arbiter == nil || l.Arbiter.Ledger == nil {
 		return snap
 	}
-	known, err := r.RefreshHoldoffs(ctx, l.Arbiter.Ledger)
+	known, err := r.LoadLedger(ctx, l.Arbiter.Ledger)
 	if err != nil {
 		// A leader that never read the holdoffs opens no drain; say why.
 		l.Log.Error(err, "reading failed-move holdoffs from the dispatch journal", "holdoffsKnown", known)
 	}
-	holdoffs, _ := l.Arbiter.Ledger.MoveHoldoffs()
-	return snap.WithMoveHoldoffs(holdoffs, known)
+	snap = l.Arbiter.Ledger.annotate(snap, l.now())
+	snap.MoveHoldoffsUnknown = !known
+	return snap
 }

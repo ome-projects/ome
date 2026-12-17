@@ -1061,7 +1061,10 @@ func TestInferenceReplicaFetchInventory(t *testing.T) {
 
 	// Alfred preserves the raw object; logical-row consumers use its bounded
 	// codec adapter. Dispatch reconciliation reads only migration records.
-	approve("pkg/alfred/engine/dispatch_reconcile.go", "Dispatcher.reconcileDispatch", "Get", 1, passThroughTopLevelStatus+" (migration records)")
+	approve("pkg/alfred/engine/dispatch_budget.go", "Dispatcher.liveRequestsNow", "List", 1, passThroughTopLevelStatus+" (migration records)")
+	approve("pkg/alfred/engine/dispatch_reconcile.go", "Dispatcher.requestRows", "Get", 1, passThroughTopLevelStatus+" (migration records)")
+	approve("pkg/alfred/engine/dispatch_reconcile.go", "Dispatcher.requestRows", "List", 1, passThroughTopLevelStatus+" (migration records)")
+	approve("pkg/alfred/engine/dispatch_reconcile.go", "Dispatcher.replicaGone", "Get", 1, passThroughSpecMetadata)
 	approve("pkg/alfred/snapshot/builder.go", "Build", "List", 1, "raw capture; per-instance rows decoded through Alfred's bounded codec adapter")
 	// CLI readers below still consume stored dense rows directly.
 	approve("pkg/cli/cmd/get/registry.go", "<package>", "Get", 1, rawReaderOutsideManager)

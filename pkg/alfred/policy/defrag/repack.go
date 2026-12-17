@@ -143,7 +143,7 @@ func movableForRepack(snap *snapshot.ClusterSnapshot, cfg *config.Config, worklo
 	if policy.ModelAdvisoryReason(snap, workload) != "" {
 		return false
 	}
-	if inCooldown(workload, cfg, snap.Timestamp) {
+	if policy.InCooldown(workload, cfg, snap.Timestamp) {
 		return false
 	}
 	return policy.OMENativeEligibility(snap, workload, component, instance) == ""

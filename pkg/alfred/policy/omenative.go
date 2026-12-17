@@ -2,6 +2,7 @@ package policy
 
 import (
 	"sort"
+	"time"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/placement"
@@ -45,6 +46,19 @@ func ModelAdvisoryReason(snap *snapshot.ClusterSnapshot, w *snapshot.Workload) s
 		return AdvisoryVolumePinned
 	}
 	return ""
+}
+
+// InCooldown applies the per-workload cooldown from the newest terminal
+// migration, honoring the alfred.ome.io/cooldown-minutes override.
+func InCooldown(w *snapshot.Workload, cfg *config.Config, now time.Time) bool {
+	if w.LastMigration == nil {
+		return false
+	}
+	cooldown := cfg.PerWorkloadCooldown()
+	if w.CooldownOverride != nil {
+		cooldown = *w.CooldownOverride
+	}
+	return now.Sub(*w.LastMigration) < cooldown
 }
 
 // OMENativeEligibility is the shared fail-closed execution baseline. It
@@ -154,7 +168,7 @@ func PlanAtomicSurge(snap *snapshot.ClusterSnapshot, cfg *config.Config, w *snap
 		return SurgePlan{}, false
 	}
 
-	allowed, constrained := modelTargetNodes(snap, w)
+	allowed, constrained := ModelTargetNodes(snap, w)
 	avoidSpot := workloadAvoidsSpotTarget(w, cfg)
 	minimum := prints[len(prints)-1].gpus
 	targets := make([]surgeTarget, 0)
@@ -281,7 +295,9 @@ type surgeTarget struct {
 	free int64
 }
 
-func modelTargetNodes(snap *snapshot.ClusterSnapshot, w *snapshot.Workload) (map[string]struct{}, bool) {
+// ModelTargetNodes returns the nodes that can serve the workload's model. The
+// result is false when the model runs on any node.
+func ModelTargetNodes(snap *snapshot.ClusterSnapshot, w *snapshot.Workload) (map[string]struct{}, bool) {
 	if w.ModelKey.Zero() {
 		return nil, false
 	}

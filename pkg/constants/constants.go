@@ -427,6 +427,8 @@ const (
 // Labels to put on kservice
 const (
 	OMEComponentLabel = "component"
+	// OMEInstanceIndexLabel is the label with the index of a pod's Instance.
+	OMEInstanceIndexLabel = "ome.io/instance-index"
 	// ExternalServiceComponent is the component label value of the Service
 	// that fronts an InferenceService from outside the cluster; it belongs
 	// to no role.

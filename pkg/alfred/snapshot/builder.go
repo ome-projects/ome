@@ -1,15 +1,21 @@
 package snapshot
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
@@ -23,7 +29,6 @@ const (
 	// dependency on the controller's query or readiness implementation.
 	labelManagedBy           = "ome.io/managed-by"
 	managedByOMENative       = "OMENative"
-	labelInstanceIndex       = "ome.io/instance-index"
 	labelInstanceIncarnation = "ome.io/instance-incarnation"
 	labelRunner              = "ome.io/runner"
 	labelPodOrdinal          = "ome.io/pod-ordinal"
@@ -75,6 +80,9 @@ type Options struct {
 	// lossless (manager.GetAPIReader()), never Alfred's cache. Nil leaves
 	// every queue unresolved.
 	KueueReader client.Reader
+	// GPUQuota also records the Kueue queue of GPU pods, so that Kueue's
+	// queues are read when a GPU pod names one.
+	GPUQuota bool
 	// Now overrides the clock (tests); nil means time.Now.
 	Now func() time.Time
 }
@@ -91,6 +99,20 @@ func (o *Options) defaultMovable() bool {
 		return true
 	}
 	return *o.DefaultMovable
+}
+
+// WorkloadMovable is the effective mobility of a workload whose
+// InferenceService carries annotations, by the rule the snapshot applies.
+func (o *Options) WorkloadMovable(annotations map[string]string) bool {
+	return movable(annotations, o.defaultMovable())
+}
+
+// movable is the workload's movable annotation when it parses, otherwise.
+func movable(annotations map[string]string, otherwise bool) bool {
+	if parsed, err := strconv.ParseBool(annotations[constants.AlfredMovableAnnotationKey]); err == nil {
+		return parsed
+	}
+	return otherwise
 }
 
 func (o *Options) nodeSuspicionWindow() time.Duration {
@@ -175,7 +197,9 @@ func Build(ctx context.Context, r client.Reader, opts Options) (*ClusterSnapshot
 
 	resolveModels(ctx, r, s)
 	attributePendingPools(s)
-	s.Kueue = observeKueue(ctx, opts.KueueReader, podEvidence, s.Workloads)
+	s.WaitingGangs = waitingGangs(s)
+	s.Kueue = observeKueue(ctx, opts.KueueReader, podEvidence, s.Workloads, gpuResources(s.Nodes))
+	s.GPUQueuesRead = opts.GPUQuota
 	return s, nil
 }
 
@@ -197,9 +221,15 @@ func buildNode(node *corev1.Node, opts *Options) *Node {
 	for _, taint := range node.Spec.Taints {
 		if taint.Key == caToBeDeletedTaint {
 			n.ScaleDownMarked = true
-			break
+		}
+		if schedulingTaint(&taint) {
+			taint.TimeAdded = nil
+			n.HardTaints = append(n.HardTaints, taint)
 		}
 	}
+	n.NotReady = !slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
+		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
+	})
 	for _, key := range opts.PreemptibleLabels {
 		if value, ok := node.Labels[key]; ok && value != "false" {
 			n.Preemptible = true
@@ -231,17 +261,21 @@ func ingestPod(s *ClusterSnapshot, pod *corev1.Pod, podEvidence *[]PodInfo, opts
 		ManagedBy:   pod.Labels[labelManagedBy],
 	}
 	parseOMENativePodIdentity(&info, pod)
+	if pod.Spec.Priority != nil {
+		info.Priority = *pod.Spec.Priority
+	}
+	if info.HoldsAccelerators() {
+		info.Tolerations = pod.Spec.Tolerations
+		info.NeverPreempts = neverPreempts(pod)
+		if len(pod.Spec.NodeSelector) != 0 {
+			info.NodeSelector = maps.Clone(pod.Spec.NodeSelector)
+		}
+	}
 	if info.TPUs > 0 {
 		info.TPUSliceProvisioned = pod.Annotations[constants.TPUSliceProvisioningAnnotationKey] == "true"
-		if len(pod.Spec.NodeSelector) > 0 {
-			info.NodeSelector = make(map[string]string, len(pod.Spec.NodeSelector))
-			for k, v := range pod.Spec.NodeSelector {
-				info.NodeSelector[k] = v
-			}
-		}
-		if a := pod.Spec.Affinity; a != nil && a.NodeAffinity != nil && a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
-			info.RequiredNodeAffinity = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.DeepCopy()
-		}
+		info.RequiredNodeAffinity = requiredNodeAffinity(pod).DeepCopy()
+	}
+	if info.TPUs > 0 || (opts.GPUQuota && gpus > 0) {
 		info.KueueQueue = pod.Labels[constants.KueueQueueLabelKey]
 	}
 	if pod.Status.StartTime != nil {
@@ -276,17 +310,185 @@ func ingestPod(s *ClusterSnapshot, pod *corev1.Pod, podEvidence *[]PodInfo, opts
 	}
 
 	// Pending pressure: unscheduled GPU demand.
-	if gpus > 0 && pod.Spec.NodeName == "" && pod.Status.Phase == corev1.PodPending && pod.DeletionTimestamp == nil {
+	if gpus > 0 && unboundPending(pod) {
 		s.PendingPods = append(s.PendingPods, PendingPod{
-			Namespace:    pod.Namespace,
-			Name:         pod.Name,
-			ISVC:         info.ISVC,
-			GPUsNeeded:   gpus,
-			NodeSelector: pod.Spec.NodeSelector,
-			PendingSince: pendingSince(pod),
-			Virtual:      false,
+			Namespace:            pod.Namespace,
+			Name:                 pod.Name,
+			ISVC:                 info.ISVC,
+			GPUsNeeded:           gpus,
+			NodeSelector:         pod.Spec.NodeSelector,
+			RequiredNodeAffinity: requiredNodeAffinity(pod),
+			PendingSince:         pendingSince(pod),
+			Component:            info.Component,
+			InstanceIndex:        info.InstanceIndex,
+			InstanceIndexValid:   info.InstanceIndexValid,
+			NeverPreempts:        info.NeverPreempts,
+			Tolerations:          info.Tolerations,
+			WaitsForRoom:         WaitsForRoom(pod),
+			Priority:             info.Priority,
 		})
 	}
+}
+
+// gangSettle is how long a gang must have found no room before it counts as
+// waiting. The scheduler may still place it in that time, for example once
+// the pods of the Instance it replaces are gone.
+const gangSettle = 15 * time.Second
+
+type pendingGang struct {
+	gang     WaitingGang
+	requests []int64
+	rejected bool
+}
+
+func (c *pendingGang) add(p *PendingPod) {
+	g := &c.gang
+	if !p.WaitsForRoom || p.GPUPool != g.GPUPool {
+		c.rejected = true
+		return
+	}
+	c.requests = append(c.requests, p.GPUsNeeded)
+	g.Priority = min(g.Priority, p.Priority)
+	g.NeverPreempts = g.NeverPreempts || p.NeverPreempts
+	if p.PendingSince.Before(g.Since) {
+		g.Since = p.PendingSince
+	}
+	rule := PodScheduling{
+		NodeSelector:         p.NodeSelector,
+		RequiredNodeAffinity: p.RequiredNodeAffinity,
+		Tolerations:          p.Tolerations,
+	}
+	if !slices.ContainsFunc(g.Scheduling, func(seen PodScheduling) bool {
+		return reflect.DeepEqual(seen, rule)
+	}) {
+		g.Scheduling = append(g.Scheduling, rule)
+	}
+}
+
+func (c *pendingGang) eligible(w *Workload, now time.Time) bool {
+	g := &c.gang
+	if c.rejected || now.Sub(g.Since) < gangSettle {
+		return false
+	}
+	if w == nil || !w.MigrationStateValid || len(w.ActiveMigrations) != 0 {
+		return false
+	}
+	if w.ISVC != nil && w.ISVC.DeletionTimestamp != nil {
+		return false
+	}
+	inst := currentMigrationInstance(w, g.Component, g.Instance)
+	if inst == nil || !inst.ObservationValid || inst.Phase == v1beta1.OMENativeInstanceDeleting {
+		return false
+	}
+	if inst.DesiredPods < 2 || int(inst.DesiredPods) != len(c.requests) {
+		return false
+	}
+	return !slices.ContainsFunc(inst.Pods, func(p PodInfo) bool { return p.Node != "" })
+}
+
+// waitingGangs lists the gangs that wait for room: OMENative Instances of
+// several pods whose every pod waits for room and whose earliest pod has
+// waited at least gangSettle. The clock starts at the earliest PodScheduled
+// failure transition (falling back to creation time when absent, as for a pod
+// that was held by a gate). A gang counts only when its Instance asks for
+// exactly the pods that wait and its pods agree with its status, so a gang
+// that is half placed, half deleted or between two incarnations does not. Nor
+// does a gang whose workload is being deleted, has a migration in flight, or
+// has migration state that cannot be read: its pending pods may be a
+// replacement.
+func waitingGangs(s *ClusterSnapshot) []WaitingGang {
+	nodeGPUs := WholeNodeGPUs(s)
+	gangs := map[string]*pendingGang{}
+	for i := range s.PendingPods {
+		p := &s.PendingPods[i]
+		if p.Virtual || !p.InstanceIndexValid {
+			continue
+		}
+		key := gangKey(p.ISVC, p.Component, p.InstanceIndex)
+		c := gangs[key]
+		if c == nil {
+			c = &pendingGang{gang: WaitingGang{
+				Key:       key,
+				Workload:  p.ISVC,
+				Component: p.Component,
+				Instance:  p.InstanceIndex,
+				GPUPool:   p.GPUPool,
+				Since:     p.PendingSince,
+				Priority:  p.Priority,
+			}}
+			gangs[key] = c
+		}
+		c.add(p)
+	}
+	var waiting []WaitingGang
+	for _, c := range gangs {
+		w := s.Workloads[c.gang.Workload]
+		if !c.eligible(w, s.Timestamp) {
+			continue
+		}
+		g := c.gang
+		if ir := w.Components[g.Component].IR; ir != nil && ir.Spec.TopologyKey != nil {
+			g.TopologyKey = *ir.Spec.TopologyKey
+		}
+		g.Nodes = len(c.requests)
+		if size := nodeGPUs[g.GPUPool]; g.GPUPool != "" && size > 0 {
+			// A pod that asks for more than a node has waits for no room
+			// that moves could make.
+			if slices.Max(c.requests) > size {
+				continue
+			}
+			g.Nodes = nodesFor(c.requests, size)
+		}
+		waiting = append(waiting, g)
+	}
+	sort.Slice(waiting, func(i, j int) bool { return waiting[i].Key < waiting[j].Key })
+	return waiting
+}
+
+// nodesFor returns how many nodes of the size hold pods that ask for these
+// GPUs, each pod whole on one node: the pods are placed largest first, each
+// on the first node with room for it. No pod asks for more than the size.
+func nodesFor(pods []int64, size int64) int {
+	pods = slices.Clone(pods)
+	slices.SortFunc(pods, func(a, b int64) int { return cmp.Compare(b, a) })
+	var left []int64
+	for _, gpus := range pods {
+		i := slices.IndexFunc(left, func(room int64) bool { return room >= gpus })
+		if i < 0 {
+			i, left = len(left), append(left, size)
+		}
+		left[i] -= gpus
+	}
+	return len(left)
+}
+
+// neverPreempts reports whether the pod's preemption policy is Never.
+func neverPreempts(pod *corev1.Pod) bool {
+	return pod.Spec.PreemptionPolicy != nil && *pod.Spec.PreemptionPolicy == corev1.PreemptNever
+}
+
+// WholeNodeGPUs returns, per hardware pool, the GPU count of a whole node:
+// the one most of the pool's nodes have, and the larger count on a tie.
+func WholeNodeGPUs(s *ClusterSnapshot) map[string]int64 {
+	counts := map[string]map[int64]int{}
+	for _, n := range s.Nodes {
+		if n.TotalGPUs == 0 {
+			continue
+		}
+		if counts[n.GPUPool] == nil {
+			counts[n.GPUPool] = map[int64]int{}
+		}
+		counts[n.GPUPool][n.TotalGPUs]++
+	}
+	common := map[string]int64{}
+	for pool, sizes := range counts {
+		for gpus, nodes := range sizes {
+			if nodes > sizes[common[pool]] || (nodes == sizes[common[pool]] && gpus > common[pool]) {
+				common[pool] = gpus
+			}
+		}
+	}
+	return common
 }
 
 // pendingSince prefers the PodScheduled=False transition time (when the
@@ -361,7 +563,7 @@ func scheduledPods(pods []PodInfo) []PodInfo {
 }
 
 func parseOMENativePodIdentity(info *PodInfo, pod *corev1.Pod) {
-	info.InstanceIndex, info.InstanceIndexPresent, info.InstanceIndexValid = parseInt32Identity(pod.Labels, labelInstanceIndex, false)
+	info.InstanceIndex, info.InstanceIndexPresent, info.InstanceIndexValid = parseInt32Identity(pod.Labels, constants.OMEInstanceIndexLabel, false)
 	info.Incarnation, info.IncarnationPresent, info.IncarnationValid = parseInt64Identity(pod.Labels, labelInstanceIncarnation, true)
 	rawRunner, runnerPresent := pod.Labels[labelRunner]
 	info.Runner = v1beta1.RunnerName(rawRunner)
@@ -452,11 +654,7 @@ func newInstance(index int32, pods []PodInfo) *Instance {
 }
 
 func applyWorkloadOverrides(w *Workload, annotations map[string]string) {
-	if value, ok := annotations[constants.AlfredMovableAnnotationKey]; ok {
-		if parsed, err := strconv.ParseBool(value); err == nil {
-			w.Movable = parsed
-		}
-	}
+	w.Movable = movable(annotations, w.Movable)
 	if value, ok := annotations[constants.AlfredPriorityAnnotationKey]; ok {
 		if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed >= 0 && parsed <= 1 {
 			w.Priority = parsed
@@ -542,10 +740,7 @@ func applyMigrationState(w *Workload, isvc *v1beta1.InferenceService) {
 			continue
 		}
 		if status.Phase.Terminal() {
-			at := status.StartedAt.Time
-			if status.CompletedAt != nil {
-				at = status.CompletedAt.Time
-			}
+			at := MigrationEnd(*status)
 			if w.LastMigration == nil || at.After(*w.LastMigration) {
 				last := at
 				w.LastMigration = &last
@@ -561,9 +756,15 @@ func applyMigrationState(w *Workload, isvc *v1beta1.InferenceService) {
 			invalidateMigrationState(w, migrationStateReasonStatusInvalid)
 		}
 		requestedBy := ""
+		var target *MigrationTarget
 		if pending, ok := pendingRequests[status.RequestUUID]; ok &&
 			pending.Component == row.component && pending.Instance == status.SourceInstance {
-			requestedBy = pending.RequestedBy
+			requestedBy, target = pending.RequestedBy, pending.RequiredTarget
+		}
+		// The executor removes an accepted request, and keeps its target
+		// on the record.
+		if t := status.RequiredTarget; t != nil {
+			target = &MigrationTarget{TopologyKey: t.TopologyKey, Values: t.Values}
 		}
 		inFlight[status.RequestUUID] = InFlight{
 			UUID:        status.RequestUUID,
@@ -573,6 +774,9 @@ func applyMigrationState(w *Workload, isvc *v1beta1.InferenceService) {
 			Phase:       status.Phase,
 			RequestedAt: status.StartedAt.Time,
 			RequestedBy: requestedBy,
+
+			RequiredTarget: target,
+			SurgeInstance:  status.SurgeInstance,
 		}
 	}
 
@@ -662,16 +866,30 @@ func attributePendingPools(s *ClusterSnapshot) {
 	}
 	for i := range s.PendingPods {
 		pending := &s.PendingPods[i]
-		if len(pending.NodeSelector) == 0 {
+		if len(pending.NodeSelector) == 0 && pending.RequiredNodeAffinity == nil {
 			continue
+		}
+		var required *nodeaffinity.NodeSelector
+		if pending.RequiredNodeAffinity != nil {
+			selector, err := nodeaffinity.NewNodeSelector(pending.RequiredNodeAffinity)
+			if err != nil {
+				continue
+			}
+			required = selector
 		}
 		var matches []string
 		for pool, nodes := range poolNodes {
 			for _, n := range nodes {
-				if labelsSatisfy(n.Labels, pending.NodeSelector) {
-					matches = append(matches, pool)
-					break
+				if !labelsSatisfy(n.Labels, pending.NodeSelector) {
+					continue
 				}
+				if required != nil && !required.Match(&corev1.Node{
+					ObjectMeta: metav1.ObjectMeta{Name: n.Name, Labels: n.Labels},
+				}) {
+					continue
+				}
+				matches = append(matches, pool)
+				break
 			}
 		}
 		if len(matches) == 1 {

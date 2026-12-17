@@ -55,7 +55,7 @@ func TestBuildRecordsTPUSliceProvisioning(t *testing.T) {
 	if p := pods["svc-p-engine-0"]; p.TPUSliceProvisioned || p.NodeSelector != nil {
 		t.Fatalf("TPU pod without the annotation = %+v", p)
 	}
-	if p := pods["svc-g-engine-0"]; p.TPUSliceProvisioned || p.NodeSelector != nil || p.RequiredNodeAffinity != nil {
-		t.Fatalf("GPU pod must not carry TPU slice fields: %+v", p)
+	if p := pods["svc-g-engine-0"]; p.TPUSliceProvisioned || p.RequiredNodeAffinity != nil || !reflect.DeepEqual(p.NodeSelector, gpuPod.Spec.NodeSelector) {
+		t.Fatalf("GPU pod must carry its node selector and no TPU slice field: %+v", p)
 	}
 }

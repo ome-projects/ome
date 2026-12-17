@@ -2,10 +2,22 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestEarlyTickOnAcceptsEveryTrigger(t *testing.T) {
+	cfg, err := Load([]byte("schemaVersion: 1\nearlyTickOn: [NodeConditionChange, NodeMaintenanceChange, GangWaiting, MigrationEnded]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{EarlyTickNodeConditionChange, EarlyTickNodeMaintenanceChange, EarlyTickGangWaiting, EarlyTickMigrationEnded}
+	if !slices.Equal(cfg.EarlyTickOn, want) {
+		t.Fatalf("earlyTickOn = %v, want %v", cfg.EarlyTickOn, want)
+	}
+}
 
 func TestDefaultIsSafeAndComplete(t *testing.T) {
 	cfg := Default()
@@ -191,6 +203,11 @@ func TestLoadRejectsInvalidConfigs(t *testing.T) {
 		{"bad TPU target shape", "schemaVersion: 1\npolicies:\n  tpuDefragmentation:\n    targetShapes: [4x4]", "invalid shape"},
 		{"duplicate TPU target shape", "schemaVersion: 1\npolicies:\n  tpuDefragmentation:\n    targetShapes: [2x2x4, 2x2x4]", "duplicate shape"},
 		{"negative TPU drain size", "schemaVersion: 1\npolicies:\n  tpuDefragmentation:\n    maxDrainPartitions: -1", "maxDrainPartitions must be positive"},
+		{"enabled domain defragmentation without a topology key", "schemaVersion: 1\npolicies:\n  domainDefragmentation:\n    enabled: true", "topologyKey must name a node label"},
+		{"bad domain topology key", "schemaVersion: 1\npolicies:\n  domainDefragmentation:\n    topologyKey: 'bad label'", "topologyKey is invalid"},
+		{"zero gang size", "schemaVersion: 1\npolicies:\n  domainDefragmentation:\n    gangSizes: [4, 0]", "gangSizes entries must be positive"},
+		{"duplicate gang size", "schemaVersion: 1\npolicies:\n  domainDefragmentation:\n    gangSizes: [4, 4]", "duplicate size 4"},
+		{"negative domain move limit", "schemaVersion: 1\npolicies:\n  domainDefragmentation:\n    maxMovesPerWorkload: -1", "maxMovesPerWorkload must be positive"},
 		{"bad TPU pod label", "schemaVersion: 1\ntpuSlicePartitions:\n  podLabel: 'bad label'", "podLabel is invalid"},
 		{"invalid scheduling profile", "schemaVersion: 1\nscheduling:\n  profiles:\n    custom-gang:\n      backend: simulator\n      schedulerVersion: ' v1'\n      configurationID: config", "schedulerVersion"},
 	}

@@ -35,9 +35,13 @@ const (
 // Early tick triggers request a supplemental fresh decision pass.
 // NodeConditionChange covers only the condition types a decision reads: the
 // node-health trigger conditions and maintenance trigger conditions.
+// GangWaiting fires when an observation lists a waiting gang the one before
+// it did not, and MigrationEnded when a migration Alfred requested ends.
 const (
 	EarlyTickNodeConditionChange   = "NodeConditionChange"
 	EarlyTickNodeMaintenanceChange = "NodeMaintenanceChange"
+	EarlyTickGangWaiting           = "GangWaiting"
+	EarlyTickMigrationEnded        = "MigrationEnded"
 )
 
 // SupportedSchemaVersion is the config schema this build understands.
@@ -101,6 +105,8 @@ type Policies struct {
 	Defragmentation    Defragmentation    `json:"defragmentation"`
 	NodeHealth         NodeHealth         `json:"nodeHealth"`
 	TPUDefragmentation TPUDefragmentation `json:"tpuDefragmentation"`
+	// DomainDefragmentation plans the moves that make room for large gangs.
+	DomainDefragmentation DomainDefragmentation `json:"domainDefragmentation"`
 }
 
 // Defragmentation is Policy #1's block.
@@ -240,6 +246,7 @@ func (c *Config) applyDefaults() {
 	defaultInt(&n.NodeSuspicionWindowMinutes, 30)
 
 	c.Policies.TPUDefragmentation.applyDefaults()
+	c.Policies.DomainDefragmentation.applyDefaults()
 
 	if c.DefaultMovable == nil {
 		c.DefaultMovable = boolPtr(true)
@@ -318,7 +325,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("observationLoopInterval must be >= 1s, got %s", c.ObservationLoopInterval.Duration)
 	}
 	for _, trigger := range c.EarlyTickOn {
-		if trigger != EarlyTickNodeConditionChange && trigger != EarlyTickNodeMaintenanceChange {
+		switch trigger {
+		case EarlyTickNodeConditionChange, EarlyTickNodeMaintenanceChange, EarlyTickGangWaiting, EarlyTickMigrationEnded:
+		default:
 			return fmt.Errorf("unknown earlyTickOn trigger %q", trigger)
 		}
 	}
@@ -385,6 +394,9 @@ func (c *Config) validate() error {
 		return err
 	}
 	if err := c.Policies.TPUDefragmentation.validate(); err != nil {
+		return err
+	}
+	if err := c.Policies.DomainDefragmentation.validate(); err != nil {
 		return err
 	}
 

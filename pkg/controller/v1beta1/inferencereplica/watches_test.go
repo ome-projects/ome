@@ -1232,8 +1232,11 @@ func TestComposerToReplicas(t *testing.T) {
 // templates. The replay scheduler reads whole pods from its fake cluster.
 // Alfred's Kueue check reads ControllerRevision templates, because Kueue adds
 // an admitted flavor's tolerations to the running pod.
+// Alfred's snapshot reads the pods of its own cache, which keeps the
+// tolerations of accelerator pods: those on nodes and those still pending.
 func TestPodTolerationsAreReadFromTemplates(t *testing.T) {
 	want := map[string]int{
+		"pkg/alfred/snapshot/builder.go ingestPod":                                                1,
 		"pkg/alfred/snapshot/kueue.go podScheduling":                                              1,
 		"pkg/controller/v1beta1/benchmark/controller.go BenchmarkJobReconciler.applyPodOverrides": 1,
 		"pkg/controller/v1beta1/sliceprovision/hosts.go tolerated":                                1,

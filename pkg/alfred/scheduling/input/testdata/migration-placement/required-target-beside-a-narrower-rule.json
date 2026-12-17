@@ -1,0 +1,50 @@
+{
+  "name": "required-target-beside-a-narrower-rule",
+  "template_affinity": {
+    "nodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "example.com/rack",
+                "operator": "In",
+                "values": [
+                  "r7"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "placement": {
+    "required_target": {
+      "topology_key": "example.com/rack",
+      "values": [
+        "r7",
+        "r8"
+      ]
+    }
+  },
+  "pod_affinity": {
+    "nodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "example.com/rack",
+                "operator": "In",
+                "values": [
+                  "r7"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
