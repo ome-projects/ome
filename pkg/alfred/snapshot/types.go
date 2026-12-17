@@ -54,9 +54,9 @@ type ClusterSnapshot struct {
 	// to the instant a move may be planned into it again after a
 	// replacement found no room there. The engine fills it in.
 	TargetHoldoffs map[string]time.Time
-	// PinnedRequests holds, by request UUID, every move with a required
-	// target that the engine asked for and that has not ended. The engine
-	// fills it in from its journal.
+	// PinnedRequests maps request UUIDs to target capacity still claimed,
+	// including recently completed replacements while the pod cache catches up.
+	// The engine fills it in from its journal.
 	PinnedRequests map[string]PinnedRequest
 
 	// OMENativeExecutor carries operator-configured migration API compatibility.

@@ -42,7 +42,7 @@ func BuildExecutionRequest(s *Snapshot, source Source, profiles scheduling.Confi
 	r.ExcludedNodes = []string{source.FromNode}
 	r.MigrationFromNode = source.FromNode
 	for i := range r.ReplacementPods {
-		templateNodeAffinity(&r.ReplacementPods[i], state)
+		restoreTemplatePlacement(&r.ReplacementPods[i], state)
 		applyExecutionOverlay(&r.ReplacementPods[i], source.FromNode, hints)
 	}
 	return r, nil
@@ -52,23 +52,13 @@ func BuildExecutionRequest(s *Snapshot, source Source, profiles scheduling.Confi
 // migration request names from_node: member Pods must match their stable runner
 // template's node affinity, and from_node's hostname label must equal its name.
 func validateExecutionSource(s *Snapshot, source Source, state *sourceState) error {
-	// A pod a migration created keeps that migration's placement in its node
-	// affinity and names the placement in an annotation. The consumer renders
-	// the stable revision, not that live PodSpec: accept node affinity equal
-	// to the runner template's, or to the template with the named placement.
 	for _, member := range state.members {
-		matchedRunner := false
-		for _, runner := range state.ir.Spec.Runners {
-			if string(runner.Name) != member.pod.Labels[labelRunner] {
-				continue
-			}
-			matchedRunner = true
-			if !sourceAffinityAccepted(&member.pod, runner.Template.Spec) {
-				return fmt.Errorf("source node affinity differs from stable runner template")
-			}
-		}
-		if !matchedRunner {
+		template := state.runnerTemplate(&member.pod)
+		if template == nil {
 			return fmt.Errorf("source runner template is missing")
+		}
+		if !sourceAffinityAccepted(&member.pod, *template) {
+			return fmt.Errorf("source node affinity differs from stable runner template")
 		}
 	}
 	matched := false

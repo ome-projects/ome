@@ -1236,7 +1236,7 @@ func TestComposerToReplicas(t *testing.T) {
 // tolerations of accelerator pods: those on nodes and those still pending.
 func TestPodTolerationsAreReadFromTemplates(t *testing.T) {
 	want := map[string]int{
-		"pkg/alfred/snapshot/builder.go ingestPod":                                                2,
+		"pkg/alfred/snapshot/builder.go ingestPod":                                                1,
 		"pkg/alfred/snapshot/kueue.go podScheduling":                                              1,
 		"pkg/controller/v1beta1/benchmark/controller.go BenchmarkJobReconciler.applyPodOverrides": 1,
 		"pkg/controller/v1beta1/sliceprovision/hosts.go tolerated":                                1,

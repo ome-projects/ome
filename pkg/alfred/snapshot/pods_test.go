@@ -36,9 +36,3 @@ func TestWaitsForRoom(t *testing.T) {
 		}
 	}
 }
-
-func TestAPendingPodRecordsWhetherItWaitsForRoom(t *testing.T) {
-	if p := buildTestSnapshot(t).PendingPods[0]; !p.WaitsForRoom {
-		t.Fatalf("pending pod the scheduler found no node for: %+v, want WaitsForRoom", p)
-	}
-}

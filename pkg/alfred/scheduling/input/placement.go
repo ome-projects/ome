@@ -32,7 +32,8 @@ type migrationPlacementTarget struct {
 
 // sourceAffinityAccepted reports whether a member pod's node affinity is its
 // runner template's, or the template's with the placement of the migration
-// that created the pod, as its annotation names it.
+// that created the pod, as its annotation names it. The consumer renders the
+// stable revision rather than the live PodSpec.
 func sourceAffinityAccepted(pod *corev1.Pod, template corev1.PodSpec) bool {
 	got := executionNodeAffinity(pod.Spec)
 	raw, moved := pod.Annotations[migrationPlacementAnnotation]
@@ -49,21 +50,30 @@ func sourceAffinityAccepted(pod *corev1.Pod, template corev1.PodSpec) bool {
 		equality.Semantic.DeepEqual(got, migrationPlacementAffinity(template.Affinity, placement).NodeAffinity)
 }
 
-// templateNodeAffinity gives a replacement cloned from a source pod its
-// runner template's node affinity: the consumer renders a replacement from
-// the template, not with the placement of a migration that created the pod.
-func templateNodeAffinity(pod *corev1.Pod, state *sourceState) {
-	for _, runner := range state.ir.Spec.Runners {
-		if string(runner.Name) != pod.Labels[labelRunner] {
-			continue
+func (s *sourceState) runnerTemplate(p *corev1.Pod) *corev1.PodSpec {
+	for i := range s.ir.Spec.Runners {
+		runner := &s.ir.Spec.Runners[i]
+		if string(runner.Name) == p.Labels[labelRunner] {
+			return &runner.Template.Spec
 		}
-		na := executionNodeAffinity(runner.Template.Spec).DeepCopy()
-		if pod.Spec.Affinity == nil {
-			pod.Spec.Affinity = &corev1.Affinity{}
-		}
-		pod.Spec.Affinity.NodeAffinity = na
-		delete(pod.Annotations, migrationPlacementAnnotation)
 	}
+	return nil
+}
+
+// restoreTemplatePlacement restores a cloned replacement pod's node affinity
+// from its runner template and clears any prior migration-placement annotation:
+// the consumer renders a replacement from the template, not from an earlier
+// migration's placement.
+func restoreTemplatePlacement(p *corev1.Pod, s *sourceState) {
+	template := s.runnerTemplate(p)
+	if template == nil {
+		return
+	}
+	if p.Spec.Affinity == nil {
+		p.Spec.Affinity = &corev1.Affinity{}
+	}
+	p.Spec.Affinity.NodeAffinity = executionNodeAffinity(*template).DeepCopy()
+	delete(p.Annotations, migrationPlacementAnnotation)
 }
 
 // migrationPlacementAffinity mirrors the consumer's overlay: template, left
@@ -80,48 +90,61 @@ func migrationPlacementAffinity(template *corev1.Affinity, placement migrationPl
 		affinity.NodeAffinity = &corev1.NodeAffinity{}
 	}
 	na := affinity.NodeAffinity
-	if placement.FromNode != "" {
-		for _, key := range []string{corev1.LabelHostname, metav1.ObjectNameField} {
-			exclusion := corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpNotIn, Values: []string{placement.FromNode}}
-			addRequiredNodeRule(na, exclusion, key == metav1.ObjectNameField)
+	addRequiredRules(na, placement)
+	if hints := placement.HintTargetNodes; len(hints) > 0 {
+		preferred := &na.PreferredDuringSchedulingIgnoredDuringExecution
+		if !hasHintPreference(*preferred, hints) {
+			*preferred = append(*preferred, corev1.PreferredSchedulingTerm{
+				Weight: migrationHintWeight,
+				Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
+					Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(hints),
+				}}},
+			})
 		}
-	}
-	if t := placement.RequiredTarget; t != nil {
-		target := corev1.NodeSelectorRequirement{Key: t.TopologyKey, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(t.Values)}
-		addRequiredNodeRule(na, target, false)
-	}
-	if len(placement.HintTargetNodes) > 0 && !hasHintPreference(na.PreferredDuringSchedulingIgnoredDuringExecution, placement.HintTargetNodes) {
-		na.PreferredDuringSchedulingIgnoredDuringExecution = append(na.PreferredDuringSchedulingIgnoredDuringExecution, corev1.PreferredSchedulingTerm{
-			Weight: migrationHintWeight,
-			Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
-				Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(placement.HintTargetNodes),
-			}}},
-		})
 	}
 	return affinity
 }
 
-func addRequiredNodeRule(na *corev1.NodeAffinity, req corev1.NodeSelectorRequirement, matchField bool) {
-	if na.RequiredDuringSchedulingIgnoredDuringExecution == nil {
-		term := corev1.NodeSelectorTerm{}
-		addNodeRule(&term, req, matchField)
-		na.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{term}}
+func addRequiredRules(na *corev1.NodeAffinity, p migrationPlacement) {
+	if p.FromNode == "" && p.RequiredTarget == nil {
 		return
 	}
-	for i := range na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
-		term := &na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[i]
+	required := na.RequiredDuringSchedulingIgnoredDuringExecution
+	if required == nil {
+		var term corev1.NodeSelectorTerm
+		addPlacementRules(&term, p)
+		na.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{term},
+		}
+		return
+	}
+	for i := range required.NodeSelectorTerms {
+		term := &required.NodeSelectorTerms[i]
 		// An empty term matches no node; a requirement would open it.
 		if len(term.MatchFields) != 0 || len(term.MatchExpressions) != 0 {
-			addNodeRule(term, req, matchField)
+			addPlacementRules(term, p)
 		}
 	}
 }
 
-func addNodeRule(term *corev1.NodeSelectorTerm, req corev1.NodeSelectorRequirement, matchField bool) {
-	requirements := &term.MatchExpressions
-	if matchField {
-		requirements = &term.MatchFields
+func addPlacementRules(term *corev1.NodeSelectorTerm, p migrationPlacement) {
+	if p.FromNode != "" {
+		exclude := func(key string) corev1.NodeSelectorRequirement {
+			return corev1.NodeSelectorRequirement{
+				Key: key, Operator: corev1.NodeSelectorOpNotIn, Values: []string{p.FromNode},
+			}
+		}
+		addNodeRule(&term.MatchExpressions, exclude(corev1.LabelHostname))
+		addNodeRule(&term.MatchFields, exclude(metav1.ObjectNameField))
 	}
+	if t := p.RequiredTarget; t != nil {
+		addNodeRule(&term.MatchExpressions, corev1.NodeSelectorRequirement{
+			Key: t.TopologyKey, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(t.Values),
+		})
+	}
+}
+
+func addNodeRule(requirements *[]corev1.NodeSelectorRequirement, req corev1.NodeSelectorRequirement) {
 	for _, existing := range *requirements {
 		if requirementImplies(existing, req) {
 			return
@@ -156,7 +179,10 @@ func containsAll(set, subset []string) bool {
 func hasHintPreference(existing []corev1.PreferredSchedulingTerm, hints []string) bool {
 	for _, term := range existing {
 		for _, expr := range term.Preference.MatchExpressions {
-			if expr.Key == corev1.LabelHostname && expr.Operator == corev1.NodeSelectorOpIn && len(expr.Values) == len(hints) && containsAll(expr.Values, hints) {
+			if expr.Key != corev1.LabelHostname || expr.Operator != corev1.NodeSelectorOpIn {
+				continue
+			}
+			if len(expr.Values) == len(hints) && containsAll(expr.Values, hints) {
 				return true
 			}
 		}

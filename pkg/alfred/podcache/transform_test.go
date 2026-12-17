@@ -3,6 +3,7 @@ package podcache
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -102,18 +103,6 @@ func TestTransform(t *testing.T) {
 	if got.Spec.Volumes != nil {
 		t.Fatalf("spec not stripped: %+v", got.Spec)
 	}
-	// A pod that requests GPUs keeps its tolerations: they say which nodes
-	// it may run on.
-	if want := []corev1.Toleration{{Key: "gpu"}}; !reflect.DeepEqual(got.Spec.Tolerations, want) {
-		t.Fatalf("tolerations = %+v, want %+v", got.Spec.Tolerations, want)
-	}
-	plain := &corev1.Pod{Spec: corev1.PodSpec{
-		Containers:  []corev1.Container{{Name: "main"}},
-		Tolerations: []corev1.Toleration{{Key: "gpu"}},
-	}}
-	if out, _ := Transform(plain); out.(*corev1.Pod).Spec.Tolerations != nil {
-		t.Fatalf("a pod with no accelerator keeps its tolerations: %+v", out)
-	}
 	if c := got.Spec.Containers[0]; c.Command != nil || c.Env != nil || c.VolumeMounts != nil {
 		t.Fatalf("container not stripped: %+v", c)
 	}
@@ -135,7 +124,7 @@ func TestTransform(t *testing.T) {
 		t.Fatal("sidecar restart policy lost (GPU accounting needs it)")
 	}
 	if got.Spec.Priority == nil || *got.Spec.Priority != -50 {
-		t.Fatalf("priority lost (domain defragmentation reads it): %v", got.Spec.Priority)
+		t.Fatalf("priority = %v, want -50", got.Spec.Priority)
 	}
 	if got.Status.Phase != corev1.PodRunning {
 		t.Fatalf("phase lost: %+v", got.Status)
@@ -203,43 +192,61 @@ func tpuSlicePod(resourceName corev1.ResourceName) *corev1.Pod {
 	}
 }
 
-// TestPodCacheTransformKeepsTPUSliceFields checks a TPU pod keeps only the
-// slice-provisioning annotation and the required node affinity, a GPU pod
-// only the required node affinity, and other pods neither.
-func TestTransformKeepsTPUSliceFields(t *testing.T) {
-	source := tpuSlicePod("google.com/tpu")
-	out, err := Transform(source.DeepCopy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := out.(*corev1.Pod)
-	if want := map[string]string{constants.TPUSliceProvisioningAnnotationKey: "true"}; !reflect.DeepEqual(got.Annotations, want) {
-		t.Fatalf("annotations = %v, want %v", got.Annotations, want)
-	}
-	want := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-		RequiredDuringSchedulingIgnoredDuringExecution: source.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution,
+func TestTransformAcceleratorRetention(t *testing.T) {
+	sliceAnnotation := map[string]string{constants.TPUSliceProvisioningAnnotationKey: "true"}
+	requiredOnly := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: tpuSlicePod("google.com/tpu").Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution,
 	}}
-	if !reflect.DeepEqual(got.Spec.Affinity, want) {
-		t.Fatalf("affinity = %+v, want only the required node affinity", got.Spec.Affinity)
+	tolerations := []corev1.Toleration{{Key: "gpu", Operator: corev1.TolerationOpExists}}
+
+	for _, tc := range []struct {
+		resource    corev1.ResourceName
+		annotations map[string]string
+		affinity    *corev1.Affinity
+		tolerations []corev1.Toleration
+	}{
+		{"google.com/tpu", sliceAnnotation, requiredOnly, tolerations},
+		{"nvidia.com/gpu", nil, requiredOnly, tolerations},
+		{"cpu", nil, nil, nil},
+	} {
+		t.Run(string(tc.resource), func(t *testing.T) {
+			p := tpuSlicePod(tc.resource)
+			p.Spec.Tolerations = slices.Clone(tolerations)
+			out, err := Transform(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := out.(*corev1.Pod)
+			if !reflect.DeepEqual(got.Annotations, tc.annotations) {
+				t.Errorf("annotations = %v, want %v", got.Annotations, tc.annotations)
+			}
+			if !reflect.DeepEqual(got.Spec.Affinity, tc.affinity) {
+				t.Errorf("affinity = %+v, want %+v", got.Spec.Affinity, tc.affinity)
+			}
+			if !reflect.DeepEqual(got.Spec.Tolerations, tc.tolerations) {
+				t.Errorf("tolerations = %v, want %v", got.Spec.Tolerations, tc.tolerations)
+			}
+		})
 	}
 
-	bare := tpuSlicePod("google.com/tpu")
-	bare.Annotations, bare.Spec.Affinity = map[string]string{"example.com/other": "x"}, nil
-	if out, _ := Transform(bare); out.(*corev1.Pod).Annotations != nil || out.(*corev1.Pod).Spec.Affinity != nil {
-		t.Fatalf("a TPU pod without the fields must keep none: %+v", out)
-	}
-	if out, _ := Transform(tpuSlicePod("nvidia.com/gpu")); out.(*corev1.Pod).Annotations != nil || !reflect.DeepEqual(out.(*corev1.Pod).Spec.Affinity, want) {
-		t.Fatalf("a GPU pod must keep no annotation and only the required node affinity: %+v", out)
-	}
-	if out, _ := Transform(tpuSlicePod("cpu")); out.(*corev1.Pod).Annotations != nil || out.(*corev1.Pod).Spec.Affinity != nil {
-		t.Fatalf("a pod with no accelerator must keep no annotation or affinity: %+v", out)
-	}
+	t.Run("bare tpu", func(t *testing.T) {
+		bare := tpuSlicePod("google.com/tpu")
+		bare.Annotations = map[string]string{"example.com/other": "x"}
+		bare.Spec.Affinity = nil
+		out, err := Transform(bare)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := out.(*corev1.Pod)
+		if got.Annotations != nil || got.Spec.Affinity != nil {
+			t.Fatalf("bare TPU pod kept annotations=%v affinity=%+v, want nil", got.Annotations, got.Spec.Affinity)
+		}
+	})
 }
 
 // TestCachedTPUPodStaysSliceProvisioned builds a snapshot from a pod after the
-// cache transform, as the live informer does, and checks the TPU slice fields
-// and the Kueue queue label survive, and that Alfred's scheme reads Kueue's
-// queues.
+// cache transform and checks that the TPU slice fields and Kueue queue label
+// survive the round trip.
 func TestCachedTPUPodStaysSliceProvisioned(t *testing.T) {
 	source := tpuSlicePod("google.com/tpu")
 	source.Labels[constants.KueueQueueLabelKey] = "lq"

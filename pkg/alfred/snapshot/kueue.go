@@ -184,6 +184,40 @@ func (k *KueueQuota) GPUHeadroom(clusterQueue string, resource corev1.ResourceNa
 	return gpus
 }
 
+func projectClusterQueues(cohorts []kueue.Cohort, queues []kueue.ClusterQueue, gpus []corev1.ResourceName) map[string]KueueClusterQueue {
+	parents := make(map[kueue.CohortReference]kueue.CohortReference, len(cohorts))
+	for i := range cohorts {
+		parents[kueue.CohortReference(cohorts[i].Name)] = cohorts[i].Spec.ParentName
+	}
+	tpus := kueueAvailable(cohorts, queues, constants.GoogleTPUResourceType)
+	out := make(map[string]KueueClusterQueue, len(queues))
+	for i := range queues {
+		cq := &queues[i]
+		chips, acyclic := tpus[cq.Name]
+		out[cq.Name] = KueueClusterQueue{
+			Active: acyclic && apimeta.IsStatusConditionTrue(cq.Status.Conditions, kueue.ClusterQueueActive),
+			TPUs:   flavorCounts(chips),
+			GPUs:   make(map[corev1.ResourceName]map[string]int64, len(gpus)),
+			Cohort: topCohort(parents, cq.Spec.CohortName),
+		}
+	}
+	for _, resource := range gpus {
+		available := kueueAvailable(cohorts, queues, resource)
+		for name, queue := range out {
+			queue.GPUs[resource] = flavorCounts(available[name])
+		}
+	}
+	return out
+}
+
+func flavorCounts(in map[kueue.ResourceFlavorReference]int64) map[string]int64 {
+	out := make(map[string]int64, len(in))
+	for flavor, count := range in {
+		out[string(flavor)] = count
+	}
+	return out
+}
+
 // gpuResources lists the GPU resources the nodes offer.
 func gpuResources(nodes map[string]*Node) []corev1.ResourceName {
 	seen := map[corev1.ResourceName]bool{}
@@ -339,7 +373,7 @@ func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo, wor
 
 	q := KueueQuota{
 		LocalQueues:     make(map[types.NamespacedName]KueueLocalQueue, len(localQueues.Items)),
-		ClusterQueues:   make(map[string]KueueClusterQueue, len(clusterQueues.Items)),
+		ClusterQueues:   projectClusterQueues(cohorts.Items, clusterQueues.Items, gpus),
 		ResourceFlavors: make(map[string]KueueResourceFlavor, len(flavors.Items)),
 	}
 	for i := range localQueues.Items {
@@ -357,38 +391,12 @@ func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo, wor
 			Tolerations: rf.Spec.Tolerations,
 		}
 	}
-	available := kueueAvailable(cohorts.Items, clusterQueues.Items, constants.GoogleTPUResourceType)
-	availableGPUs := map[corev1.ResourceName]map[string]map[kueue.ResourceFlavorReference]int64{}
-	for _, resource := range gpus {
-		availableGPUs[resource] = kueueAvailable(cohorts.Items, clusterQueues.Items, resource)
-	}
-	parents := make(map[kueue.CohortReference]kueue.CohortReference, len(cohorts.Items))
-	for i := range cohorts.Items {
-		parents[kueue.CohortReference(cohorts.Items[i].Name)] = cohorts.Items[i].Spec.ParentName
-	}
-	for i := range clusterQueues.Items {
-		cq := &clusterQueues.Items[i]
-		byFlavor, acyclic := available[cq.Name]
-		chips := make(map[string]int64, len(byFlavor))
-		for flavor, v := range byFlavor {
-			chips[string(flavor)] = v
-		}
-		byResource := make(map[corev1.ResourceName]map[string]int64, len(gpus))
-		for _, resource := range gpus {
-			byResource[resource] = map[string]int64{}
-			for flavor, v := range availableGPUs[resource][cq.Name] {
-				byResource[resource][string(flavor)] = v
-			}
-		}
-		q.ClusterQueues[cq.Name] = KueueClusterQueue{
-			Active: acyclic && apimeta.IsStatusConditionTrue(cq.Status.Conditions, kueue.ClusterQueueActive),
-			TPUs:   chips,
-			GPUs:   byResource,
-			Cohort: topCohort(parents, cq.Spec.CohortName),
-		}
-	}
 	q.Templates = readTemplates(ctx, reader, workloads)
 	return q
+}
+
+func isQueuedTPU(p PodInfo) bool {
+	return p.TPUs > 0 && p.KueueQueue != ""
 }
 
 // readTemplates reads the pod templates of the ControllerRevision each
@@ -403,7 +411,10 @@ func readTemplates(ctx context.Context, reader client.Reader, workloads map[type
 		for _, comp := range w.Components {
 			for _, inst := range comp.Instances {
 				name := types.NamespacedName{Namespace: key.Namespace, Name: inst.RunningRevision}
-				if _, read := templates[name]; read || name.Name == "" || !slices.ContainsFunc(inst.Pods, func(p PodInfo) bool { return p.KueueQueue != "" && p.TPUs > 0 }) {
+				if _, read := templates[name]; read || name.Name == "" {
+					continue
+				}
+				if !slices.ContainsFunc(inst.Pods, isQueuedTPU) {
 					continue
 				}
 				templates[name] = readTemplate(ctx, reader, classes, name)

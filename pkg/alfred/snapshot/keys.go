@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -9,6 +10,10 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
+
+func gangKey(workload types.NamespacedName, component v1beta1.ComponentType, index int32) string {
+	return fmt.Sprintf("%s/%s/%d", workload, component, index)
+}
 
 // Beneficiary is what a domain move makes room for: one Instance of a waiting
 // gang, and the domain the move frees for it. Its String form,
@@ -22,22 +27,29 @@ type Beneficiary struct {
 }
 
 func (b Beneficiary) String() string {
-	return fmt.Sprintf("%s/%s/%s/%d@%s", b.Workload.Namespace, b.Workload.Name, b.Component, b.Instance, b.Domain)
+	return gangKey(b.Workload, b.Component, b.Instance) + "@" + b.Domain
 }
 
 // ParseBeneficiary reads the String form of a Beneficiary.
 func ParseBeneficiary(s string) (Beneficiary, bool) {
 	gang, domain, ok := strings.Cut(s, "@")
+	if !ok || domain == "" {
+		return Beneficiary{}, false
+	}
 	parts := strings.Split(gang, "/")
-	if !ok || domain == "" || len(parts) != 4 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+	if len(parts) != 4 || slices.Contains(parts, "") {
 		return Beneficiary{}, false
 	}
 	index, err := strconv.ParseInt(parts[3], 10, 32)
 	if err != nil || index < 0 {
 		return Beneficiary{}, false
 	}
-	return Beneficiary{Workload: types.NamespacedName{Namespace: parts[0], Name: parts[1]},
-		Component: v1beta1.ComponentType(parts[2]), Instance: int32(index), Domain: domain}, true
+	return Beneficiary{
+		Workload:  types.NamespacedName{Namespace: parts[0], Name: parts[1]},
+		Component: v1beta1.ComponentType(parts[2]),
+		Instance:  int32(index),
+		Domain:    domain,
+	}, true
 }
 
 // TargetHoldoffKey is the key of ClusterSnapshot.TargetHoldoffs for one value

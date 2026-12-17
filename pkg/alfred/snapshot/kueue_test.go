@@ -931,36 +931,44 @@ func TestBuildReadsTheRunningRevisionsTemplates(t *testing.T) {
 	}
 }
 
+func countingGets(c client.WithWatch) (client.Reader, *int) {
+	gets := 0
+	reader := interceptor.NewClient(c, interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			gets++
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	})
+	return reader, &gets
+}
+
 // TestBuildReadsTemplatesOnlyForQueuedInstances: an Instance whose pods name
 // no queue needs no quota, so its revision is not read.
 func TestBuildReadsTemplatesOnlyForQueuedInstances(t *testing.T) {
 	f := queuedTPUInstance()
 	delete(f.pods[0].Labels, constants.KueueQueueLabelKey)
-	gets := 0
+	var gets *int
 	counting := func(c client.WithWatch) client.Reader {
-		return interceptor.NewClient(c, interceptor.Funcs{
-			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				gets++
-				return cl.Get(ctx, key, obj, opts...)
-			},
-		})
+		var r client.Reader
+		r, gets = countingGets(c)
+		return r
 	}
 	// Another TPU pod names a queue, so Kueue is read.
 	snap := buildWithKueue(t, f, counting, append(twoPoolKueue(), queuedTPUPod("svc-t-engine-0", "lq"), controllerRevision(t, "rev-a", &corev1.PodSpec{}, nil))...)
-	if gets != 0 || len(snap.Kueue.Templates) != 0 || snap.Kueue.Error != "" {
-		t.Fatalf("gets = %d, Templates = %+v, error %q; want no revision read", gets, snap.Kueue.Templates, snap.Kueue.Error)
+	if cq, _, ok := snap.Kueue.ClusterQueue("prod", "lq"); !ok || cq != "cq" {
+		t.Fatalf("queue = %q, resolved = %t", cq, ok)
+	}
+	if *gets != 0 || len(snap.Kueue.Templates) != 0 {
+		t.Fatalf("gets = %d, templates = %+v; want no revision read", *gets, snap.Kueue.Templates)
 	}
 }
 
 // TestBuildReadsGPUQuotaWhenAsked: with GPUQuota, a GPU pod's queue is
 // recorded and the queue's GPU headroom is read, borrowing included.
 func TestBuildReadsGPUQuotaWhenAsked(t *testing.T) {
-	const gpu = corev1.ResourceName(constants.NvidiaGPUResourceType)
-	borrower := reserving(clusterQueue("borrower", "root", flavor("h100", quota(gpu, "16", "", ""))), "h100", gpu, "12")
-	lender := reserving(clusterQueue("lender", "root", flavor("h100", quota(gpu, "40", "", ""))), "h100", gpu, "10")
-	pod := omePod("prod", "svc-g-engine-0", "node1", "svc-g", "engine", 4, true)
-	pod.Labels[constants.KueueQueueLabelKey] = "lq"
-	c := kueueScheme(t).WithObjects(gpuNode("node1", "8", nil), pod, localQueue("lq", "borrower"), &borrower, &lender, resourceFlavor("h100")).Build()
+	borrower := reserving(clusterQueue("borrower", "root", flavor("h100", quota(nvidiaGPU, "16", "", ""))), "h100", nvidiaGPU, "12")
+	lender := reserving(clusterQueue("lender", "root", flavor("h100", quota(nvidiaGPU, "40", "", ""))), "h100", nvidiaGPU, "10")
+	c := kueueScheme(t).WithObjects(gpuNode("node1", "8", nil), queuedGPUPod("svc-g-engine-0", "lq"), localQueue("lq", "borrower"), &borrower, &lender, resourceFlavor("h100")).Build()
 
 	snap, err := Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: c, GPUQuota: true})
 	if err != nil {
@@ -969,28 +977,23 @@ func TestBuildReadsGPUQuotaWhenAsked(t *testing.T) {
 	if got := snap.Nodes["node1"].OMEPods[0].KueueQueue; got != "lq" || !snap.GPUQueuesRead {
 		t.Fatalf("recorded queue = %q, GPU queues read = %t; want lq and true", got, snap.GPUQueuesRead)
 	}
-	without, err := Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: c})
-	if err != nil || without.GPUQueuesRead {
-		t.Fatalf("without the option: GPU queues read = %t, %v; want false", without.GPUQueuesRead, err)
-	}
 	// The borrower has 4 of its own left and may borrow the lender's 30.
-	if got := snap.Kueue.GPUHeadroom("borrower", gpu); got != 34 {
+	if got := snap.Kueue.GPUHeadroom("borrower", nvidiaGPU); got != 34 {
 		t.Fatalf("GPUHeadroom = %d, want 34", got)
 	}
 	if got := snap.Kueue.GPUHeadroom("borrower", "example.com/other"); got != 0 {
 		t.Fatalf("GPUHeadroom of a resource no node offers = %d, want 0", got)
 	}
-	if got := snap.Kueue.GPUHeadroom("nowhere", gpu); got != 0 {
+	if got := snap.Kueue.GPUHeadroom("nowhere", nvidiaGPU); got != 0 {
 		t.Fatalf("GPUHeadroom of an unknown queue = %d, want 0", got)
 	}
 }
 
 func TestGPUHeadroomIsTheRoomOfOneFlavor(t *testing.T) {
-	const gpu = corev1.ResourceName(constants.NvidiaGPUResourceType)
 	k := &KueueQuota{ClusterQueues: map[string]KueueClusterQueue{
-		"cq": {Active: true, GPUs: map[corev1.ResourceName]map[string]int64{gpu: {"small": 3, "large": 5}}},
+		"cq": {Active: true, GPUs: map[corev1.ResourceName]map[string]int64{nvidiaGPU: {"small": 3, "large": 5}}},
 	}}
-	if got := k.GPUHeadroom("cq", gpu); got != 5 {
+	if got := k.GPUHeadroom("cq", nvidiaGPU); got != 5 {
 		t.Fatalf("GPUHeadroom = %d, want 5: a workload is admitted in one flavor", got)
 	}
 }
@@ -1000,29 +1003,32 @@ func TestGPUHeadroomIsTheRoomOfOneFlavor(t *testing.T) {
 func TestBuildReadsNoTemplateForAQueuedGPUInstance(t *testing.T) {
 	f := newOMENativeFixture()
 	f.pods[0].Labels[constants.KueueQueueLabelKey] = "lq"
-	c := kueueScheme(t).WithRuntimeObjects(append(f.runtimeObjects(), generationKueue()...)...).Build()
-	snap, err := Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: c, GPUQuota: true})
+	objects := append(f.runtimeObjects(), generationKueue()...)
+	objects = append(objects, controllerRevision(t, "rev-a", &corev1.PodSpec{}, nil))
+	c := kueueScheme(t).WithRuntimeObjects(objects...).Build()
+	kueueReader, gets := countingGets(c)
+	snap, err := Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: kueueReader, GPUQuota: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := onlyInstance(t, snap).Pods[0].KueueQueue; got != "lq" {
 		t.Fatalf("recorded queue = %q, want lq", got)
 	}
-	if snap.Kueue.Error != "" || len(snap.Kueue.Templates) != 0 {
-		t.Fatalf("Kueue error = %q, templates = %+v; want the queues read and no template", snap.Kueue.Error, snap.Kueue.Templates)
+	if cq, _, ok := snap.Kueue.ClusterQueue("prod", "lq"); !ok || cq != "cq" {
+		t.Fatalf("queue = %q, resolved = %t", cq, ok)
+	}
+	if *gets != 0 || len(snap.Kueue.Templates) != 0 {
+		t.Fatalf("gets = %d, templates = %d; want no revision read", *gets, len(snap.Kueue.Templates))
 	}
 }
 
 func TestBuildNamesTheTopOfEachQueuesCohortChain(t *testing.T) {
-	const gpu = corev1.ResourceName(constants.NvidiaGPUResourceType)
-	deep := clusterQueue("deep", "leaf", flavor("h100", quota(gpu, "8", "", "")))
-	direct := clusterQueue("direct", "top", flavor("h100", quota(gpu, "8", "", "")))
-	alone := clusterQueue("alone", "", flavor("h100", quota(gpu, "8", "", "")))
-	implicit := clusterQueue("implicit", "unlisted", flavor("h100", quota(gpu, "8", "", "")))
+	deep := clusterQueue("deep", "leaf", flavor("h100", quota(nvidiaGPU, "8", "", "")))
+	direct := clusterQueue("direct", "top", flavor("h100", quota(nvidiaGPU, "8", "", "")))
+	alone := clusterQueue("alone", "", flavor("h100", quota(nvidiaGPU, "8", "", "")))
+	implicit := clusterQueue("implicit", "unlisted", flavor("h100", quota(nvidiaGPU, "8", "", "")))
 	leaf, middle := cohort("leaf", "middle"), cohort("middle", "top")
-	pod := omePod("prod", "svc-g-engine-0", "node1", "svc-g", "engine", 4, true)
-	pod.Labels[constants.KueueQueueLabelKey] = "lq"
-	c := kueueScheme(t).WithObjects(gpuNode("node1", "8", nil), pod, localQueue("lq", "deep"),
+	c := kueueScheme(t).WithObjects(gpuNode("node1", "8", nil), queuedGPUPod("svc-g-engine-0", "lq"), localQueue("lq", "deep"),
 		&deep, &direct, &alone, &implicit, &leaf, &middle, resourceFlavor("h100")).Build()
 	snap, err := Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: c, GPUQuota: true})
 	if err != nil {

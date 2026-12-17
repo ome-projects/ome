@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ func TestEarlyTickOnAcceptsEveryTrigger(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{EarlyTickNodeConditionChange, EarlyTickNodeMaintenanceChange, EarlyTickGangWaiting, EarlyTickMigrationEnded}
-	if fmt.Sprint(cfg.EarlyTickOn) != fmt.Sprint(want) {
+	if !slices.Equal(cfg.EarlyTickOn, want) {
 		t.Fatalf("earlyTickOn = %v, want %v", cfg.EarlyTickOn, want)
 	}
 }

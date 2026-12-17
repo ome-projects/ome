@@ -24,12 +24,7 @@ func Transform(obj interface{}) (interface{}, error) {
 	}
 	controllerOwner := metav1.GetControllerOf(pod)
 	tpu := snapshot.PodTPURequest(pod) > 0
-	accelerated := tpu || snapshot.PodGPURequest(pod) > 0
 	sliceProvisioning, hasSliceProvisioning := pod.Annotations[constants.TPUSliceProvisioningAnnotationKey]
-	var requiredNodeAffinity *corev1.NodeSelector
-	if a := pod.Spec.Affinity; accelerated && a != nil && a.NodeAffinity != nil {
-		requiredNodeAffinity = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
-	}
 	pod.ManagedFields = nil
 	pod.Annotations = nil
 	if tpu && hasSliceProvisioning {
@@ -63,13 +58,10 @@ func Transform(obj interface{}) (interface{}, error) {
 	pod.Spec.EphemeralContainers = nil
 	pod.Spec.Volumes = nil
 	pod.Spec.ImagePullSecrets = nil
-	pod.Spec.Affinity = nil
-	if requiredNodeAffinity != nil {
-		pod.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: requiredNodeAffinity,
-		}}
-	}
-	if !accelerated {
+	if tpu || snapshot.PodGPURequest(pod) > 0 {
+		pod.Spec.Affinity = requiredAffinityOnly(pod.Spec.Affinity)
+	} else {
+		pod.Spec.Affinity = nil
 		pod.Spec.Tolerations = nil
 	}
 
@@ -77,4 +69,17 @@ func Transform(obj interface{}) (interface{}, error) {
 	pod.Status.InitContainerStatuses = nil
 	pod.Status.EphemeralContainerStatuses = nil
 	return pod, nil
+}
+
+func requiredAffinityOnly(a *corev1.Affinity) *corev1.Affinity {
+	if a == nil || a.NodeAffinity == nil {
+		return nil
+	}
+	required := a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+	if required == nil {
+		return nil
+	}
+	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: required,
+	}}
 }

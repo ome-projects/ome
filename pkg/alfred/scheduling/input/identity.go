@@ -21,6 +21,7 @@ const (
 	labelInferenceService    = "ome.io/inferenceservice"
 	labelComponent           = "component"
 	labelManagedBy           = "ome.io/managed-by"
+	labelInstanceIndex       = constants.OMEInstanceIndexLabel
 	labelInstanceIncarnation = "ome.io/instance-incarnation"
 	labelRunner              = "ome.io/runner"
 	labelRevisionHash        = "ome.io/revision-hash"
@@ -31,9 +32,9 @@ const (
 )
 
 var privateIdentityLabels = map[string]bool{
-	constants.OMEInstanceIndexLabel: true,
-	labelInstanceIncarnation:        true,
-	labelPodGroup:                   true,
+	labelInstanceIndex:       true,
+	labelInstanceIncarnation: true,
+	labelPodGroup:            true,
 }
 
 type podMember struct {
@@ -180,7 +181,7 @@ func validatePrivateSelectorScope(selector *metav1.LabelSelector, matchKeys []st
 		return nil
 	}
 	if selectorSelectsValue(selector, labelInferenceService, pod.Labels[labelInferenceService]) &&
-		selectorSelectsValue(selector, labelComponent, pod.Labels[labelComponent]) && selectsPrivate(constants.OMEInstanceIndexLabel) {
+		selectorSelectsValue(selector, labelComponent, pod.Labels[labelComponent]) && selectsPrivate(labelInstanceIndex) {
 		return nil
 	}
 	return fmt.Errorf("private identity selector is not scoped to the source cohort")

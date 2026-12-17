@@ -188,10 +188,13 @@ func projectRow(w recommendationWire) (reportv1.AlfredRecommendation, bool) {
 	if w.FromNode != "" && len(validation.IsDNS1123Subdomain(w.FromNode)) != 0 {
 		return r, false
 	}
-	if !oneOf(w.Component, "engine", "decoder", "router") || !oneOf(w.Policy, "defragmentation", "nodehealth", "tpudefragmentation", "domaindefragmentation", "migration-dispatch") || !oneOf(w.Reason, "Fragmentation", "NodeUnhealthy", "NodeMaintenance", "RemediationSignal", "TPUFragmentation", "DomainFragmentation") {
+	if !oneOf(w.Component, "engine", "decoder", "router") || !validPolicy(w.Policy) {
 		return r, false
 	}
-	if !oneOf(w.AdvisoryReason, "", "NoSurgeHeadroom", "VolumePinned", "LWSMigrationUnsupported", "RawDeploymentMigrationUnsupported", "OMENativeUnavailable", "OMENativeObservationInvalid", "OMENativeStateIneligible", "NonExecutableObservedFragmentation", "MigrationSurfaceDisabled", "ModelUnresolved", "AcceleratorPlacementUnmodeled", "NoTPUSliceCapacity", "TPUDrainPlanned", "TPUDrainFenceSettling", "NoQuotaHeadroom", "QuotaUnresolved", "RecentMoveFailed", "DomainMovePlanned") || !validReject(w.RejectReason) || !validDispatchReason(w.DispatchReason) {
+	if !validReason(w.Reason) || !validAdvisoryReason(w.AdvisoryReason) {
+		return r, false
+	}
+	if !validReject(w.RejectReason) || !validDispatchReason(w.DispatchReason) {
 		return r, false
 	}
 	class := "Unverifiable"
@@ -232,13 +235,41 @@ func oneOf(value string, allowed ...string) bool {
 	return false
 }
 
+func validPolicy(value string) bool {
+	return oneOf(value,
+		"defragmentation", "nodehealth", "tpudefragmentation",
+		"domaindefragmentation", "migration-dispatch")
+}
+
+func validReason(value string) bool {
+	return oneOf(value,
+		"Fragmentation", "NodeUnhealthy", "NodeMaintenance",
+		"RemediationSignal", "TPUFragmentation", "DomainFragmentation")
+}
+
+func validAdvisoryReason(value string) bool {
+	return oneOf(value, "",
+		"NoSurgeHeadroom", "VolumePinned", "LWSMigrationUnsupported",
+		"RawDeploymentMigrationUnsupported", "OMENativeUnavailable", "OMENativeObservationInvalid",
+		"OMENativeStateIneligible", "NonExecutableObservedFragmentation", "MigrationSurfaceDisabled",
+		"ModelUnresolved", "AcceleratorPlacementUnmodeled", "NoTPUSliceCapacity",
+		"TPUDrainPlanned", "TPUDrainFenceSettling", "NoQuotaHeadroom",
+		"QuotaUnresolved", "RecentMoveFailed", "DomainMovePlanned")
+}
+
 func validReject(value string) bool {
-	return oneOf(value, "", "CircuitBreakerOpen", "InstanceGone", "NotMovable", "MalformedRequestPending", "MigrationStateInvalid", "InstanceTerminating", "WorkloadBusy", "AutoscalerActive", "Cooldown", "RecentMoveFailed", "PlacementCooldown", "NodeCooldown", "TargetUnderEvacuation", "TargetUnavailable", "TargetNodeBusy", "NoCapacity", "InFlightCap", "HourlyCap", "MigrationAPIVersionUnsupported")
+	return oneOf(value, "",
+		"CircuitBreakerOpen", "InstanceGone", "NotMovable", "MalformedRequestPending",
+		"MigrationStateInvalid", "InstanceTerminating", "WorkloadBusy", "AutoscalerActive",
+		"Cooldown", "RecentMoveFailed", "PlacementCooldown", "NodeCooldown",
+		"TargetUnderEvacuation", "TargetUnavailable", "TargetNodeBusy", "NoCapacity",
+		"InFlightCap", "HourlyCap", "MigrationAPIVersionUnsupported")
 }
 
 func validDispatchReason(value string) bool {
 	return validReject(value) || oneOf(value,
-		"ExecutionDisabled", "JournalUnavailable", "DomainJournalFull", "DispatchRecordsFull", "MultipleUnresolvedRequests", "UnresolvedRequest",
+		"ExecutionDisabled", "JournalUnavailable", "DomainJournalFull", "DispatchRecordsFull",
+		"MultipleUnresolvedRequests", "UnresolvedRequest",
 		"JournalPayloadInvalid", "ObservationStale", "FailureBackoff", "InvalidRequest", "SerialDispatchLimit",
 		"InvalidDispatchOptions", "InvalidCooldown", "ConfigurationChanged", "SimulationUnavailable",
 		"DispatchDeadline", "GuardUnavailable", "ObservationUnavailable", "PolicyNoLongerEligible",
@@ -247,7 +278,11 @@ func validDispatchReason(value string) bool {
 		"OwnerUnavailable", "ReplicaUnavailable", "ReplicaIdentityChanged", "MigrationStatusInvalid",
 		"TerminalStatusObserved", "UUIDStatusObserved", "ConsumerDeadlineExceeded", "AcknowledgedStatusMissing",
 		"RequestPayloadChanged", "RequestAnnotationObserved", "AcknowledgementTimeout", "OwnerChanged",
-		"SubmissionPrepared", "RequestSubmitted", "SubmissionUncertain", "SubmissionJournalUncertain", "SubmissionAbandoned", "EntryChanged", "RequestNotAcknowledged", "RequestOwnerGone", "MigrationOutcomeUnknown", "RequestRefused", "BeneficiaryGone", "BeneficiaryInvalid", "BeneficiaryUnavailable", "PendingPodGroup", "EvacuationWaiting", "PlacementTimeout",
+		"SubmissionPrepared", "RequestSubmitted", "SubmissionUncertain", "SubmissionJournalUncertain",
+		"SubmissionAbandoned", "EntryChanged", "RequestNotAcknowledged", "RequestOwnerGone",
+		"MigrationOutcomeUnknown", "RequestRefused",
+		"BeneficiaryGone", "BeneficiaryInvalid", "BeneficiaryUnavailable",
+		"PendingPodGroup", "EvacuationWaiting", "PlacementTimeout",
 		"MaintenanceCordonFailed", "PolicyReplayUnavailable")
 }
 

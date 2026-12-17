@@ -276,12 +276,16 @@ func TestRunOnceReportsConsecutiveObservations(t *testing.T) {
 	if len(observed) != 2 || observed[0] != (pair{nil, first}) || observed[1] != (pair{refreshed, loop.Latest()}) || refreshed == first {
 		t.Fatalf("observed %+v, want (nil, %p) then (%p, %p)", observed, first, refreshed, loop.Latest())
 	}
+	listErr := errors.New("list failed")
 	loop.Reader = interceptor.NewClient(loop.Reader.(client.WithWatch), interceptor.Funcs{
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
-			return errors.New("list failed")
+			return listErr
 		},
 	})
-	if err := loop.RunOnce(ctx); err == nil || len(observed) != 2 {
-		t.Fatalf("failed pass: err %v, %d observations, want an error and no new observation", err, len(observed))
+	if err := loop.RunOnce(ctx); !errors.Is(err, listErr) {
+		t.Fatalf("list failure: %v", err)
+	}
+	if len(observed) != 2 {
+		t.Fatalf("observations = %d, want 2", len(observed))
 	}
 }

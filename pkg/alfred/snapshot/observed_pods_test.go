@@ -2,61 +2,16 @@ package snapshot
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 )
-
-// waitingGangFixture is InferenceService prod/svc with one engine Instance,
-// a gang of a leader and three workers that the scheduler refused a minute
-// ago, each pod asking for gpus GPUs, on a pool of four 4-GPU nodes.
-func waitingGangFixture(gpus string) *omeNativeFixture {
-	f := newOMENativeFixture()
-	f.ir.Spec.Runners = []v1beta1.Runner{{Name: v1beta1.RunnerNameLeader, Size: 1}, {Name: v1beta1.RunnerNameWorker, Size: 3}}
-	row := readyOMERow(0, 1, 4)
-	row.Phase, row.ServingPodCount, row.AvailablePodCount = v1beta1.OMENativeInstanceCreating, 0, 0
-	f.ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{row}
-	f.pods = nil
-	for i := 0; i < 4; i++ {
-		runner, ordinal := "worker", int32(i-1)
-		if i == 0 {
-			runner, ordinal = "leader", 0
-		}
-		pod := omeNativePod(f, 0, 1, runner, ordinal, "")
-		pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse(gpus)}
-		pod.Status = corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
-			Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable,
-			LastTransitionTime: metav1.NewTime(buildNow.Add(-time.Minute)),
-		}}}
-		f.pods = append(f.pods, pod)
-		f.extra = append(f.extra, gpuNode(fmt.Sprintf("n%d", i), "4", nil))
-	}
-	return f
-}
-
-// Build reads the waiting gangs off the API objects, each with the
-// pool its pods ask for.
-func TestBuildFindsTheGangThatWaitsForRoom(t *testing.T) {
-	snap := buildOMENativeFixtureSnapshot(t, waitingGangFixture("4"))
-	if len(snap.WaitingGangs) != 1 {
-		t.Fatalf("waiting gangs = %+v, want the one gang", snap.WaitingGangs)
-	}
-	got := snap.WaitingGangs[0]
-	if got.Key != "prod/svc/engine/0" || got.Workload != (types.NamespacedName{Namespace: "prod", Name: "svc"}) ||
-		got.Component != v1beta1.EngineComponent || got.Instance != 0 || got.GPUPool != testPool || got.Nodes != 4 ||
-		!got.Since.Equal(buildNow.Add(-time.Minute)) {
-		t.Errorf("waiting gang = %+v, want engine Instance 0 of prod/svc in pool %s, 4 nodes, waiting for a minute", got, testPool)
-	}
-}
 
 // Pods that share nodes need the nodes their GPUs fill, rounded up.
 func TestAGangOfSmallPodsNeedsTheNodesItsGPUsFill(t *testing.T) {
@@ -137,35 +92,30 @@ func TestBuildNodeDropsWhenATaintWasAdded(t *testing.T) {
 
 // GPU headroom counts the quota a Cohort holds itself.
 func TestGPUHeadroomCountsTheQuotaOfTheCohort(t *testing.T) {
-	const gpu = corev1.ResourceName(constants.NvidiaGPUResourceType)
-	cq := reserving(clusterQueue("cq", "root", flavor("gb", quota(gpu, "8", "", ""))), "gb", gpu, "8")
-	root := cohort("root", "", flavor("gb", quota(gpu, "12", "", "")))
-	pod := omePod("prod", "p", "node1", "svc-g", "engine", 4, true)
-	pod.Labels[constants.KueueQueueLabelKey] = "lq"
-	c := kueueScheme(t).WithObjects(gpuNode("node1", "8", nil), pod, localQueue("lq", "cq"), &cq, &root, resourceFlavor("gb")).Build()
+	cq := reserving(clusterQueue("cq", "root", flavor("gb", quota(nvidiaGPU, "8", "", ""))), "gb", nvidiaGPU, "8")
+	root := cohort("root", "", flavor("gb", quota(nvidiaGPU, "12", "", "")))
+	c := kueueScheme(t).WithObjects(gpuNode("node1", "8", nil), queuedGPUPod("p", "lq"), localQueue("lq", "cq"), &cq, &root, resourceFlavor("gb")).Build()
 	snap, err := Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: c, GPUQuota: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := snap.Kueue.GPUHeadroom("cq", gpu); got != 12 {
+	if got := snap.Kueue.GPUHeadroom("cq", nvidiaGPU); got != 12 {
 		t.Fatalf("GPUHeadroom = %d, want 12: the queue is full and its cohort holds 12 GPUs", got)
 	}
 }
 
 // Every GPU resource the nodes offer is read.
 func TestGPUHeadroomIsReadForEveryGPUResource(t *testing.T) {
-	const nvidia, amd = corev1.ResourceName(constants.NvidiaGPUResourceType), corev1.ResourceName("amd.com/gpu")
-	cq := clusterQueue("cq", "", flavor("f", quota(nvidia, "8", "", ""), quota(amd, "6", "", "")))
+	const amd = corev1.ResourceName("amd.com/gpu")
+	cq := clusterQueue("cq", "", flavor("f", quota(nvidiaGPU, "8", "", ""), quota(amd, "6", "", "")))
 	other := gpuNode("node2", "4", nil)
 	other.Status.Allocatable = corev1.ResourceList{amd: resource.MustParse("4")}
-	pod := omePod("prod", "p", "node1", "svc-g", "engine", 4, true)
-	pod.Labels[constants.KueueQueueLabelKey] = "lq"
-	c := kueueScheme(t).WithObjects(gpuNode("node1", "8", nil), other, pod, localQueue("lq", "cq"), &cq, resourceFlavor("f")).Build()
+	c := kueueScheme(t).WithObjects(gpuNode("node1", "8", nil), other, queuedGPUPod("p", "lq"), localQueue("lq", "cq"), &cq, resourceFlavor("f")).Build()
 	snap, err := Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: c, GPUQuota: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a, b := snap.Kueue.GPUHeadroom("cq", nvidia), snap.Kueue.GPUHeadroom("cq", amd); a != 8 || b != 6 {
+	if a, b := snap.Kueue.GPUHeadroom("cq", nvidiaGPU), snap.Kueue.GPUHeadroom("cq", amd); a != 8 || b != 6 {
 		t.Fatalf("GPUHeadroom = %d and %d, want 8 and 6", a, b)
 	}
 }

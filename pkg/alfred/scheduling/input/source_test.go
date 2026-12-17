@@ -271,7 +271,7 @@ func TestBuildRequestClonesLivePodWithoutLosingSchedulingInputs(t *testing.T) {
 		replacement.Spec.SchedulerName != sourcePod.Spec.SchedulerName {
 		t.Fatalf("replacement lost scheduling inputs: source=%+v replacement=%+v", sourcePod.Spec, replacement.Spec)
 	}
-	if replacement.Labels[constants.OMEInstanceIndexLabel] == sourcePod.Labels[constants.OMEInstanceIndexLabel] ||
+	if replacement.Labels[labelInstanceIndex] == sourcePod.Labels[labelInstanceIndex] ||
 		replacement.Labels[labelInstanceIncarnation] == sourcePod.Labels[labelInstanceIncarnation] {
 		t.Fatalf("replacement reused private instance identity: %v", replacement.Labels)
 	}
@@ -310,13 +310,13 @@ func TestBuildRequestClonesCompleteGangAndRetargetsPrivateIdentity(t *testing.T)
 	if newGroup == "" || newGroup == "svc-engine-2" || request.ReplacementPods[1].Labels[labelPodGroup] != newGroup {
 		t.Fatalf("replacement PodGroup labels = %q/%q", newGroup, request.ReplacementPods[1].Labels[labelPodGroup])
 	}
-	if request.ReplacementPods[0].Labels[constants.OMEInstanceIndexLabel] == "2" ||
-		request.ReplacementPods[0].Labels[constants.OMEInstanceIndexLabel] != request.ReplacementPods[1].Labels[constants.OMEInstanceIndexLabel] {
-		t.Fatalf("replacement instance labels = %q/%q", request.ReplacementPods[0].Labels[constants.OMEInstanceIndexLabel], request.ReplacementPods[1].Labels[constants.OMEInstanceIndexLabel])
+	if request.ReplacementPods[0].Labels[labelInstanceIndex] == "2" ||
+		request.ReplacementPods[0].Labels[labelInstanceIndex] != request.ReplacementPods[1].Labels[labelInstanceIndex] {
+		t.Fatalf("replacement instance labels = %q/%q", request.ReplacementPods[0].Labels[labelInstanceIndex], request.ReplacementPods[1].Labels[labelInstanceIndex])
 	}
 	worker := podByRunner(t, request.ReplacementPods, string(v1beta1.RunnerNameWorker))
 	term := worker.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0]
-	if term.LabelSelector.MatchLabels[constants.OMEInstanceIndexLabel] != worker.Labels[constants.OMEInstanceIndexLabel] ||
+	if term.LabelSelector.MatchLabels[labelInstanceIndex] != worker.Labels[labelInstanceIndex] ||
 		term.LabelSelector.MatchLabels[labelRunner] != string(v1beta1.RunnerNameLeader) {
 		t.Fatalf("worker affinity did not follow synthetic leader: %+v", term)
 	}
@@ -471,18 +471,18 @@ func TestBuildRequestRejectsAmbiguousPrivateSelectorScope(t *testing.T) {
 			term := corev1.PodAffinityTerm{TopologyKey: "topology.kubernetes.io/zone", LabelSelector: &metav1.LabelSelector{}}
 			switch kind {
 			case "label", "spread":
-				term.LabelSelector.MatchLabels = map[string]string{constants.OMEInstanceIndexLabel: "2"}
+				term.LabelSelector.MatchLabels = map[string]string{labelInstanceIndex: "2"}
 			case "expression":
-				term.LabelSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: constants.OMEInstanceIndexLabel, Operator: metav1.LabelSelectorOpIn, Values: []string{"2"}}}
+				term.LabelSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: labelInstanceIndex, Operator: metav1.LabelSelectorOpIn, Values: []string{"2"}}}
 			case "match-key":
-				term.MatchLabelKeys = []string{constants.OMEInstanceIndexLabel}
+				term.MatchLabelKeys = []string{labelInstanceIndex}
 			case "mismatch-key":
-				term.MismatchLabelKeys = []string{constants.OMEInstanceIndexLabel}
+				term.MismatchLabelKeys = []string{labelInstanceIndex}
 			case "scoped-negative":
 				term.LabelSelector.MatchLabels = map[string]string{labelInferenceService: "svc", labelComponent: "engine"}
-				term.LabelSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: constants.OMEInstanceIndexLabel, Operator: metav1.LabelSelectorOpNotIn, Values: []string{"2"}}}
+				term.LabelSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: labelInstanceIndex, Operator: metav1.LabelSelectorOpNotIn, Values: []string{"2"}}}
 			case "spread-match-key":
-				term.MatchLabelKeys = []string{constants.OMEInstanceIndexLabel}
+				term.MatchLabelKeys = []string{labelInstanceIndex}
 			case "incarnation":
 				term.LabelSelector.MatchLabels = map[string]string{labelInferenceService: "svc", labelComponent: "engine", labelInstanceIncarnation: "7"}
 			}
@@ -499,7 +499,7 @@ func TestBuildRequestRejectsAmbiguousPrivateSelectorScope(t *testing.T) {
 			other.OwnerReferences = nil
 			if kind == "incarnation" {
 				other.Labels[labelInferenceService] = "svc"
-				other.Labels[constants.OMEInstanceIndexLabel] = "3"
+				other.Labels[labelInstanceIndex] = "3"
 			}
 			objects = append(objects, other)
 			snap := captureSourceFixture(t, objects)
@@ -524,11 +524,11 @@ func TestBuildRequestRetargetsScopedPrivateSelectors(t *testing.T) {
 			}
 			switch kind {
 			case "label":
-				term.LabelSelector.MatchLabels[constants.OMEInstanceIndexLabel] = "2"
+				term.LabelSelector.MatchLabels[labelInstanceIndex] = "2"
 			case "expression":
-				term.LabelSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: constants.OMEInstanceIndexLabel, Operator: metav1.LabelSelectorOpIn, Values: []string{"2"}}}
+				term.LabelSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: labelInstanceIndex, Operator: metav1.LabelSelectorOpIn, Values: []string{"2"}}}
 			case "match-key", "spread-match-key":
-				term.MatchLabelKeys = []string{constants.OMEInstanceIndexLabel}
+				term.MatchLabelKeys = []string{labelInstanceIndex}
 			case "pod-group":
 				term.LabelSelector.MatchLabels = map[string]string{labelPodGroup: "svc-engine-2"}
 			case "group-match-key":
@@ -555,11 +555,11 @@ func TestBuildRequestRetargetsScopedPrivateSelectors(t *testing.T) {
 			got := replacement.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0]
 			switch kind {
 			case "label":
-				if got.LabelSelector.MatchLabels[constants.OMEInstanceIndexLabel] != replacement.Labels[constants.OMEInstanceIndexLabel] {
+				if got.LabelSelector.MatchLabels[labelInstanceIndex] != replacement.Labels[labelInstanceIndex] {
 					t.Fatal("static index selector did not follow replacement")
 				}
 			case "expression":
-				if got.LabelSelector.MatchExpressions[0].Values[0] != replacement.Labels[constants.OMEInstanceIndexLabel] {
+				if got.LabelSelector.MatchExpressions[0].Values[0] != replacement.Labels[labelInstanceIndex] {
 					t.Fatal("index expression did not follow replacement")
 				}
 			case "pod-group":
@@ -601,7 +601,7 @@ func TestBuildRequestRejectsUntrustworthySourceState(t *testing.T) {
 		{name: "unknown profile", profile: func(bool) scheduling.Config { return scheduling.Config{} }, want: "profile"},
 		{name: "ambiguous private selector", gang: true, mutate: func(objects []client.Object) {
 			worker := sourcePods(objects)[1]
-			worker.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0].LabelSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: constants.OMEInstanceIndexLabel, Operator: metav1.LabelSelectorOpIn, Values: []string{"2", "3"}}}
+			worker.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0].LabelSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: labelInstanceIndex, Operator: metav1.LabelSelectorOpIn, Values: []string{"2", "3"}}}
 		}, want: "identity"},
 		{name: "changed topology", gang: true, mutate: func(objects []client.Object) {
 			key := "topology.example/rack"
@@ -721,7 +721,7 @@ func validGangSourceObjects() ([]client.Object, Source) {
 	worker.Spec.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
 		TopologyKey: topology,
 		LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-			labelInferenceService: "svc", labelComponent: "engine", constants.OMEInstanceIndexLabel: "2", labelRunner: "leader",
+			labelInferenceService: "svc", labelComponent: "engine", labelInstanceIndex: "2", labelRunner: "leader",
 		}},
 	}}}}
 	group := &unstructured.Unstructured{Object: map[string]any{
@@ -730,7 +730,7 @@ func validGangSourceObjects() ([]client.Object, Source) {
 		"metadata": map[string]any{
 			"namespace": "team", "name": "svc-engine-2", "uid": "source-group-uid", "resourceVersion": "12",
 			"annotations":     map[string]any{annotationTopologyKey: topology},
-			"labels":          map[string]any{labelInferenceService: "svc", labelComponent: "engine", labelManagedBy: managedByOMENative, constants.OMEInstanceIndexLabel: "2"},
+			"labels":          map[string]any{labelInferenceService: "svc", labelComponent: "engine", labelManagedBy: managedByOMENative, labelInstanceIndex: "2"},
 			"ownerReferences": []any{map[string]any{"apiVersion": v1beta1.SchemeGroupVersion.String(), "kind": "InferenceReplica", "name": "svc-engine", "uid": string(testIRUID), "controller": true}},
 		},
 		"spec":   map[string]any{"minMember": int64(2), "scheduleTimeoutSeconds": int64(30)},
@@ -795,7 +795,7 @@ func readySourcePod(name string, uid types.UID, node string, runner v1beta1.Runn
 			Namespace: "team", Name: name, UID: uid, ResourceVersion: "12", CreationTimestamp: metav1.NewTime(captureTime.Add(-time.Hour)),
 			Labels: map[string]string{
 				labelInferenceService: "svc", labelComponent: "engine", labelManagedBy: managedByOMENative,
-				constants.OMEInstanceIndexLabel: "2", labelInstanceIncarnation: "7", labelRunner: string(runner),
+				labelInstanceIndex: "2", labelInstanceIncarnation: "7", labelRunner: string(runner),
 				labelPodOrdinal: string(rune('0' + ordinal)), labelRevisionHash: "a",
 			},
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: v1beta1.SchemeGroupVersion.String(), Kind: "InferenceReplica", Name: "svc-engine", UID: testIRUID, Controller: ptr.To(true)}},

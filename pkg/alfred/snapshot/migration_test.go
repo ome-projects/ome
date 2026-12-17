@@ -2,12 +2,14 @@ package snapshot
 
 import (
 	"encoding/json"
-	"reflect"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -518,6 +520,18 @@ func TestApplyMigrationStateIgnoresLegacyMigrationHistory(t *testing.T) {
 
 func TestPendingMigrationWireCompatibility(t *testing.T) {
 	const valid = `{"schemaVersion":"v1","component":"engine","instance":2,"from_node":"gpu-a","hint_target_nodes":["gpu-b"],"reason":"fragmentation","requested_at":"2026-08-31T09:30:00Z","requested_by":"alfred-controller"}`
+	const validV2 = `{
+		"schemaVersion": "v2",
+		"component": "engine",
+		"instance": 2,
+		"from_node": "gpu-a",
+		"hint_target_nodes": ["gpu-b"],
+		"required_target": {"topology_key": "example.com/rack", "values": ["r7"]},
+		"placement_timeout_seconds": 300,
+		"reason": "fragmentation",
+		"requested_at": "2026-08-31T09:30:00Z",
+		"requested_by": "alfred-controller"
+	}`
 	wantTime := time.Date(2026, 8, 31, 9, 30, 0, 0, time.UTC)
 	for _, tt := range []struct {
 		name         string
@@ -533,7 +547,7 @@ func TestPendingMigrationWireCompatibility(t *testing.T) {
 		{name: "null instance defaults to zero", raw: strings.Replace(valid, `"instance":2`, `"instance":null`, 1), wantTime: wantTime},
 		{name: "duplicate scalar uses last value", raw: strings.Replace(valid, `"instance":2`, `"instance":1,"instance":2`, 1), wantInstance: 2, wantTime: wantTime},
 		{name: "version 2 without its fields", raw: strings.Replace(valid, `"v1"`, `"v2"`, 1), wantInstance: 2, wantTime: wantTime},
-		{name: "version 2", raw: strings.Replace(strings.Replace(valid, `"v1"`, `"v2"`, 1), `"reason"`, `"required_target":{"topology_key":"example.com/rack","values":["r7"]},"placement_timeout_seconds":300,"reason"`, 1), wantInstance: 2, wantTime: wantTime},
+		{name: "version 2", raw: validV2, wantInstance: 2, wantTime: wantTime},
 		{name: "unsupported schema", raw: strings.Replace(valid, `"v1"`, `"v3"`, 1), wantErr: true},
 		{name: "missing schema", raw: strings.Replace(valid, `"schemaVersion":"v1",`, "", 1), wantErr: true},
 		{name: "null schema", raw: strings.Replace(valid, `"schemaVersion":"v1"`, `"schemaVersion":null`, 1), wantErr: true},
@@ -594,8 +608,10 @@ func TestPendingMigrationRejectsMalformedKnownFields(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := parsePendingMigration("request-1", string(raw), migrationTestWorkload()); err == nil {
-					t.Fatalf("accepted invalid %s: %s", tt.field, raw)
+				_, err = parsePendingMigration("request-1", string(raw), migrationTestWorkload())
+				var typeErr *json.UnmarshalTypeError
+				if !errors.As(err, &typeErr) {
+					t.Fatalf("%s type error: %v", tt.field, err)
 				}
 			})
 		}
@@ -606,7 +622,18 @@ func TestPendingMigrationRejectsMalformedKnownFields(t *testing.T) {
 // Alfred writes for a move with a required target, keeps its workload busy as
 // an in-flight migration, not as a malformed request.
 func TestApplyMigrationStateTracksAVersion2Request(t *testing.T) {
-	raw := `{"schemaVersion":"v2","component":"engine","instance":2,"from_node":"gpu-a","hint_target_nodes":["gpu-b"],"required_target":{"topology_key":"example.com/rack","values":["r7"]},"placement_timeout_seconds":300,"reason":"DomainFragmentation","requested_at":"2026-08-31T09:30:00Z","requested_by":"alfred"}`
+	const raw = `{
+		"schemaVersion": "v2",
+		"component": "engine",
+		"instance": 2,
+		"from_node": "gpu-a",
+		"hint_target_nodes": ["gpu-b"],
+		"required_target": {"topology_key": "example.com/rack", "values": ["r7"]},
+		"placement_timeout_seconds": 300,
+		"reason": "DomainFragmentation",
+		"requested_at": "2026-08-31T09:30:00Z",
+		"requested_by": "alfred"
+	}`
 	workload := migrationTestWorkload()
 	applyMigrationState(workload, &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{
 		Annotations: map[string]string{migrationAnnotationKey("request-2"): raw},
@@ -620,53 +647,86 @@ func TestApplyMigrationStateTracksAVersion2Request(t *testing.T) {
 }
 
 func TestApplyMigrationStateKeepsTheRequiredTargetAndTheReplacement(t *testing.T) {
-	raw := `{"schemaVersion":"v2","component":"engine","instance":0,"from_node":"gpu-a",` +
-		`"required_target":{"topology_key":"example.com/rack","values":["r7"]},"placement_timeout_seconds":300}`
-	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-		migrationAnnotationKey("request-1"): raw,
-	}}}
-	want := MigrationTarget{TopologyKey: "example.com/rack", Values: []string{"r7"}}
-
-	// The request alone, before the executor acknowledged it.
-	workload := migrationTestWorkload()
-	applyMigrationState(workload, isvc)
-	if len(workload.ActiveMigrations) != 1 {
-		t.Fatalf("ActiveMigrations = %+v, want the request", workload.ActiveMigrations)
+	const requestJSON = `{
+		"schemaVersion": "v2",
+		"component": "engine",
+		"instance": 0,
+		"from_node": "gpu-a",
+		"required_target": {"topology_key": "example.com/rack", "values": ["r7"]},
+		"placement_timeout_seconds": 300
+	}`
+	started := time.Date(2026, 8, 31, 9, 30, 0, 0, time.UTC)
+	rack := func(v string) *MigrationTarget {
+		return &MigrationTarget{TopologyKey: "example.com/rack", Values: []string{v}}
 	}
-	if got := workload.ActiveMigrations[0]; got.RequiredTarget == nil || !reflect.DeepEqual(*got.RequiredTarget, want) || got.SurgeInstance != nil {
-		t.Fatalf("request = %+v, want target %+v and no replacement yet", got, want)
-	}
-
-	// The status row of the same request, with its replacement allocated.
-	workload = migrationTestWorkload()
-	status := migrationStatus("request-1", v1beta1.MigrationTriggerManual, 0, v1beta1.MigrationPhaseSurgePending, time.Date(2026, 8, 31, 9, 30, 0, 0, time.UTC))
-	surge := int32(3)
-	status.SurgeInstance = &surge
-	withMigrationIR(workload, v1beta1.EngineComponent, status)
-	applyMigrationState(workload, isvc)
-	if len(workload.ActiveMigrations) != 1 {
-		t.Fatalf("ActiveMigrations = %+v, want the migration", workload.ActiveMigrations)
-	}
-	got := workload.ActiveMigrations[0]
-	if got.RequiredTarget == nil || !reflect.DeepEqual(*got.RequiredTarget, want) || got.SurgeInstance == nil || *got.SurgeInstance != 3 {
-		t.Fatalf("migration = %+v, want target %+v and replacement Instance 3", got, want)
+	statusTarget := func(v string) *v1beta1.MigrationRequiredTarget {
+		return &v1beta1.MigrationRequiredTarget{TopologyKey: "example.com/rack", Values: []string{v}}
 	}
 
-	// A status row whose request is gone names no target of its own.
-	workload = migrationTestWorkload()
-	withMigrationIR(workload, v1beta1.EngineComponent, status)
-	applyMigrationState(workload, &v1beta1.InferenceService{})
-	if got := workload.ActiveMigrations[0]; got.RequiredTarget != nil {
-		t.Fatalf("migration = %+v, want no target without its request", got)
-	}
-
-	// The executor removed the accepted request and kept its target on the
-	// status row.
-	workload = migrationTestWorkload()
-	status.RequiredTarget = &v1beta1.MigrationRequiredTarget{TopologyKey: "example.com/rack", Values: []string{"r7"}}
-	withMigrationIR(workload, v1beta1.EngineComponent, status)
-	applyMigrationState(workload, &v1beta1.InferenceService{})
-	if got := workload.ActiveMigrations[0]; got.RequiredTarget == nil || !reflect.DeepEqual(*got.RequiredTarget, want) {
-		t.Fatalf("migration = %+v, want the status row's target %+v", got, want)
+	for _, tc := range []struct {
+		name         string
+		annotation   bool
+		status       bool
+		statusTarget *v1beta1.MigrationRequiredTarget
+		wantTarget   *MigrationTarget
+		wantSurge    *int32
+	}{
+		{
+			name:       "annotation only",
+			annotation: true,
+			wantTarget: rack("r7"),
+		},
+		{
+			name:       "status with annotation fallback",
+			annotation: true,
+			status:     true,
+			wantTarget: rack("r7"),
+			wantSurge:  ptr.To(int32(3)),
+		},
+		{
+			name:      "status only without target",
+			status:    true,
+			wantSurge: ptr.To(int32(3)),
+		},
+		{
+			name:         "status only with target",
+			status:       true,
+			statusTarget: statusTarget("r7"),
+			wantTarget:   rack("r7"),
+			wantSurge:    ptr.To(int32(3)),
+		},
+		{
+			name:         "status target overrides annotation",
+			annotation:   true,
+			status:       true,
+			statusTarget: statusTarget("r9"),
+			wantTarget:   rack("r9"),
+			wantSurge:    ptr.To(int32(3)),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := migrationTestWorkload()
+			isvc := &v1beta1.InferenceService{}
+			if tc.annotation {
+				isvc.Annotations = map[string]string{migrationAnnotationKey("request-1"): requestJSON}
+			}
+			if tc.status {
+				status := migrationStatus("request-1", v1beta1.MigrationTriggerManual, 0, v1beta1.MigrationPhaseSurgePending, started)
+				status.SurgeInstance = ptr.To(int32(3))
+				status.RequiredTarget = tc.statusTarget
+				withMigrationIR(w, v1beta1.EngineComponent, status)
+			}
+			applyMigrationState(w, isvc)
+			if len(w.ActiveMigrations) != 1 {
+				t.Fatalf("active migrations = %d, want 1", len(w.ActiveMigrations))
+			}
+			got := w.ActiveMigrations[0]
+			if diff := cmp.Diff(tc.wantTarget, got.RequiredTarget); diff != "" {
+				t.Errorf("target (-want +got):\n%s", diff)
+			}
+			if !ptr.Equal(got.SurgeInstance, tc.wantSurge) {
+				t.Errorf("surge index (-want +got):\n%s", cmp.Diff(tc.wantSurge, got.SurgeInstance))
+			}
+		})
 	}
 }

@@ -20,7 +20,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-	"sigs.k8s.io/ome/pkg/constants"
 )
 
 var captureTime = time.Date(2026, 9, 14, 12, 0, 0, 0, time.UTC)
@@ -291,7 +290,7 @@ func TestCaptureSourceReadsOnlyTheSource(t *testing.T) {
 	pod := func(name, namespace, isvc, instance string) *corev1.Pod {
 		meta := captureMeta(name)
 		meta.Namespace = namespace
-		meta.Labels = map[string]string{labelInferenceService: isvc, labelComponent: "engine", constants.OMEInstanceIndexLabel: instance, labelPodGroup: isvc + "-" + instance}
+		meta.Labels = map[string]string{labelInferenceService: isvc, labelComponent: "engine", labelInstanceIndex: instance, labelPodGroup: isvc + "-" + instance}
 		return &corev1.Pod{ObjectMeta: meta}
 	}
 	other := captureMeta("other-isvc")

@@ -4,11 +4,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/utils/ptr"
 )
 
 // TestMigrationPlacementAffinityMatchesTheConsumer reproduces the node
@@ -41,14 +45,12 @@ func TestMigrationPlacementAffinityMatchesTheConsumer(t *testing.T) {
 	}
 }
 
-// TestExecutionSourcePodsAcceptAMovedInstance: a pod a migration created keeps
-// that migration's placement in its node affinity and names the placement.
-// Its Instance can move again. A pod whose affinity matches neither its
-// template nor its named placement, or that names no placement or a
-// malformed one, is refused as before.
 func TestExecutionSourcePodsAcceptAMovedInstance(t *testing.T) {
-	placement := migrationPlacement{FromNode: "n17", HintTargetNodes: []string{"source-a"},
-		RequiredTarget: &migrationPlacementTarget{TopologyKey: "example.com/rack", Values: []string{"r7"}}}
+	placement := migrationPlacement{
+		FromNode:        "n17",
+		HintTargetNodes: []string{"source-a"},
+		RequiredTarget:  &migrationPlacementTarget{TopologyKey: "example.com/rack", Values: []string{"r7"}},
+	}
 	named, err := json.Marshal(placement)
 	if err != nil {
 		t.Fatal(err)
@@ -58,36 +60,36 @@ func TestExecutionSourcePodsAcceptAMovedInstance(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		annotation *string
-		affinity   func(template *corev1.Affinity) *corev1.Affinity
+		overlay    *migrationPlacement
 		accepted   bool
 	}{
-		{name: "the template's affinity", affinity: func(template *corev1.Affinity) *corev1.Affinity { return template }, accepted: true},
-		{name: "its named placement", annotation: ptrTo(string(named)), affinity: func(template *corev1.Affinity) *corev1.Affinity {
-			return migrationPlacementAffinity(template, placement)
-		}, accepted: true},
-		{name: "another placement than it names", annotation: ptrTo(string(named)), affinity: func(template *corev1.Affinity) *corev1.Affinity {
-			return migrationPlacementAffinity(template, elsewhere)
-		}},
-		{name: "a placement it does not name", affinity: func(template *corev1.Affinity) *corev1.Affinity {
-			return migrationPlacementAffinity(template, placement)
-		}},
-		{name: "a malformed placement", annotation: ptrTo(`{"from_node":`), affinity: func(template *corev1.Affinity) *corev1.Affinity { return template }},
-		{name: "a placement with an unknown field", annotation: ptrTo(`{"from_node":"n17","zone":"z1"}`), affinity: func(template *corev1.Affinity) *corev1.Affinity { return template }},
+		{name: "the template's affinity", accepted: true},
+		{name: "its named placement", annotation: ptr.To(string(named)), overlay: &placement, accepted: true},
+		{name: "another placement than it names", annotation: ptr.To(string(named)), overlay: &elsewhere},
+		{name: "a placement it does not name", overlay: &placement},
+		{name: "a malformed placement", annotation: ptr.To(`{"from_node":`)},
+		{name: "a placement with an unknown field", annotation: ptr.To(`{"from_node":"n17","zone":"z1"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			objects, source := validSingleSourceObjects()
-			var template *corev1.Affinity
-			for _, object := range objects {
-				if pod, ok := object.(*corev1.Pod); ok {
-					template = pod.Spec.Affinity.DeepCopy()
-				}
-			}
+			baseline := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
+					Weight: 7,
+					Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
+						Key: "fast", Operator: corev1.NodeSelectorOpExists,
+					}}},
+				}},
+			}}
+			sourceIR(objects).Spec.Runners[0].Template.Spec.Affinity = baseline.DeepCopy()
 			for _, object := range objects {
 				switch o := object.(type) {
 				case *corev1.Node:
 					o.Labels[corev1.LabelHostname] = o.Name
 				case *corev1.Pod:
-					o.Spec.Affinity = tc.affinity(template)
+					o.Spec.Affinity = baseline.DeepCopy()
+					if tc.overlay != nil {
+						o.Spec.Affinity = migrationPlacementAffinity(baseline, *tc.overlay)
+					}
 					if tc.annotation != nil {
 						o.Annotations = map[string]string{migrationPlacementAnnotation: *tc.annotation}
 					}
@@ -95,31 +97,39 @@ func TestExecutionSourcePodsAcceptAMovedInstance(t *testing.T) {
 			}
 			snap := captureSourceFixture(t, objects)
 			_, err := ExecutionSourcePods(snap, source, captureTime, time.Minute)
-			if (err == nil) != tc.accepted {
-				t.Fatalf("source pods: %v, want accepted=%t", err, tc.accepted)
-			}
 			if !tc.accepted {
+				if err == nil || !strings.Contains(err.Error(), "source node affinity") {
+					t.Fatalf("affinity rejection: %v", err)
+				}
 				return
+			}
+			if err != nil {
+				t.Fatal(err)
 			}
 			// The replacement is still the template's, with this move's overlay.
 			r, err := BuildExecutionRequest(snap, source, testProfiles(false), "execution", nil, captureTime, time.Minute)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := corev1.Pod{Spec: corev1.PodSpec{Affinity: template.DeepCopy()}}
-			applyExecutionOverlay(&want, source.FromNode, nil)
-			for _, pod := range r.ReplacementPods {
-				if !equality.Semantic.DeepEqual(pod.Spec.Affinity, want.Spec.Affinity) {
-					got, _ := json.Marshal(pod.Spec.Affinity)
-					expected, _ := json.Marshal(want.Spec.Affinity)
-					t.Fatalf("replacement affinity %s, want the template's with this move's overlay %s", got, expected)
-				}
+			if len(r.ReplacementPods) != 1 {
+				t.Fatalf("replacements = %d, want 1", len(r.ReplacementPods))
+			}
+			got := &r.ReplacementPods[0]
+			if _, kept := got.Annotations[migrationPlacementAnnotation]; kept {
+				t.Fatal("old placement annotation retained on replacement")
+			}
+			want := baseline.DeepCopy()
+			want.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
+				NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{{
+					Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{source.FromNode},
+				}}}},
+			}
+			if diff := cmp.Diff(want, got.Spec.Affinity, cmpopts.EquateEmpty()); diff != "" {
+				t.Fatalf("replacement affinity (-want +got):\n%s", diff)
 			}
 		})
 	}
 }
-
-func ptrTo(s string) *string { return &s }
 
 // TestMigrationPlacementAffinityAppliesOnce: like the consumer's overlay, a
 // second application of one placement changes nothing.
@@ -127,8 +137,12 @@ func TestMigrationPlacementAffinityAppliesOnce(t *testing.T) {
 	placement := migrationPlacement{FromNode: "n17", HintTargetNodes: []string{"n42", "n43"},
 		RequiredTarget: &migrationPlacementTarget{TopologyKey: "example.com/rack", Values: []string{"r7"}}}
 	once := migrationPlacementAffinity(nil, placement)
-	if twice := migrationPlacementAffinity(once, placement); !equality.Semantic.DeepEqual(twice, once) {
-		got, _ := json.Marshal(twice)
-		t.Fatalf("second application gave %s", got)
+	before := once.DeepCopy()
+	twice := migrationPlacementAffinity(once, placement)
+	if diff := cmp.Diff(before, once, cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("input mutated (-before +after):\n%s", diff)
+	}
+	if diff := cmp.Diff(before, twice, cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("second application changed affinity (-want +got):\n%s", diff)
 	}
 }

@@ -18,8 +18,8 @@ func queuedGPUPod(name, queue string) *corev1.Pod {
 	return pod
 }
 
-// With GPUQuota off the snapshot records no queue for a GPU pod, and nothing
-// in it tells the policy that queues were not looked at.
+// With GPUQuota off the snapshot records no queue for a GPU pod, leaves Kueue
+// unread, and reports GPUQueuesRead as false.
 func TestASnapshotWithoutGPUQuotaRecordsNoQueue(t *testing.T) {
 	cq := reserving(clusterQueue("cq", "", flavor("gb", quota(nvidiaGPU, "8", "", ""))), "gb", nvidiaGPU, "8")
 	c := kueueScheme(t).WithObjects(gpuNode("node1", "8", nil), queuedGPUPod("p", "lq"), localQueue("lq", "cq"), &cq, resourceFlavor("gb")).Build()

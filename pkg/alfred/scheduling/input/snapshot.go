@@ -20,7 +20,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-	"sigs.k8s.io/ome/pkg/constants"
 )
 
 // Snapshot is a lossless, content-addressed observation. Treat it as immutable;
@@ -92,9 +91,9 @@ func CaptureSource(ctx context.Context, reader client.Reader, source Source, now
 	}
 	pods := &corev1.PodList{}
 	if err := reader.List(ctx, pods, client.InNamespace(source.Namespace), client.MatchingLabels{
-		labelInferenceService:           source.InferenceService,
-		labelComponent:                  string(source.Component),
-		constants.OMEInstanceIndexLabel: fmt.Sprintf("%d", source.Instance),
+		labelInferenceService: source.InferenceService,
+		labelComponent:        string(source.Component),
+		labelInstanceIndex:    fmt.Sprintf("%d", source.Instance),
 	}); err != nil {
 		return nil, fmt.Errorf("capture source Pods: %w", err)
 	}

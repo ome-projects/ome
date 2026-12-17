@@ -2,17 +2,30 @@ package config
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestDomainDefragmentationDefaults(t *testing.T) {
-	d := Default().Policies.DomainDefragmentation
-	if *d.Enabled || d.TopologyKey != "" || !slices.Equal(d.GangSizes, []int{16, 8, 4, 2}) ||
-		d.MaxMoves != 10 || d.MaxMovesPerWorkload != 1 || d.ReclaimableBelowPriority != nil {
-		t.Fatalf("domainDefragmentation defaults = %+v", d)
+	want := DomainDefragmentation{
+		Enabled:                 boolPtr(false),
+		Execute:                 boolPtr(false),
+		GangSizes:               []int{16, 8, 4, 2},
+		MaxMoves:                10,
+		MaxMovesPerWorkload:     1,
+		PlacementTimeoutSeconds: 300,
+		MaxInFlight:             3,
+		MaxMovesPerHour:         20,
+		MaxDomainsPerGang:       2,
 	}
+	if diff := cmp.Diff(want, Default().Policies.DomainDefragmentation); diff != "" {
+		t.Fatalf("defaults (-want +got):\n%s", diff)
+	}
+}
+
+func TestDomainDefragmentationSignedPriority(t *testing.T) {
 	cfg, err := Load([]byte("schemaVersion: 1\npolicies:\n  domainDefragmentation:\n    enabled: true\n    topologyKey: topology.example.com/rack\n    reclaimableBelowPriority: -10"))
 	if err != nil {
 		t.Fatalf("an enabled policy with a topology key rejected: %v", err)

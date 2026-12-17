@@ -18,7 +18,6 @@ import (
 	"sigs.k8s.io/ome/pkg/alfred/placement"
 	"sigs.k8s.io/ome/pkg/alfred/scheduling"
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-	"sigs.k8s.io/ome/pkg/constants"
 )
 
 // Source identifies one observed OMENative Instance to model as a surge
@@ -352,10 +351,10 @@ func (state *sourceState) readObservedObjects(objects []runtime.RawExtension, so
 				return fmt.Errorf("snapshot Pod %d is malformed: %w", i, err)
 			}
 			claimsSource := pod.Namespace == source.Namespace && pod.Labels[labelInferenceService] == source.InferenceService &&
-				pod.Labels[labelComponent] == string(source.Component) && pod.Labels[constants.OMEInstanceIndexLabel] == fmt.Sprintf("%d", source.Instance)
+				pod.Labels[labelComponent] == string(source.Component) && pod.Labels[labelInstanceIndex] == fmt.Sprintf("%d", source.Instance)
 			ownedByIR := controllerOwnerMatches(pod.OwnerReferences, v1beta1.SchemeGroupVersion.String(), "InferenceReplica", state.ir.Name, state.ir.UID)
 			if claimsSource || ownedByIR {
-				index, indexErr := parseNonNegativeInt32(pod.Labels, constants.OMEInstanceIndexLabel)
+				index, indexErr := parseNonNegativeInt32(pod.Labels, labelInstanceIndex)
 				if claimsSource || (indexErr == nil && index == source.Instance) {
 					if !claimsSource || !ownedByIR {
 						return fmt.Errorf("source Pod owner or identity labels disagree")
@@ -470,10 +469,10 @@ func (state *sourceState) validateMembers(source Source) error {
 
 func validateSourceIdentityConstraints(members []podMember) error {
 	replacements := map[string]string{
-		constants.OMEInstanceIndexLabel:             "2147483647",
-		"source:" + constants.OMEInstanceIndexLabel: members[0].pod.Labels[constants.OMEInstanceIndexLabel],
-		labelInstanceIncarnation:                    "9223372036854775807",
-		"source:" + labelInstanceIncarnation:        members[0].pod.Labels[labelInstanceIncarnation],
+		labelInstanceIndex:                   "2147483647",
+		"source:" + labelInstanceIndex:       members[0].pod.Labels[labelInstanceIndex],
+		labelInstanceIncarnation:             "9223372036854775807",
+		"source:" + labelInstanceIncarnation: members[0].pod.Labels[labelInstanceIncarnation],
 	}
 	if group := members[0].pod.Labels[labelPodGroup]; group != "" {
 		replacements[labelPodGroup] = "alfred-private-group"

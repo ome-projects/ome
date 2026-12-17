@@ -1,19 +1,33 @@
 package alfredrecommendations
 
 import (
+	"fmt"
+	"go/scanner"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"k8s.io/utils/ptr"
 )
 
+func checkDispatchProjection(t *testing.T, code string) {
+	t.Helper()
+	row := fmt.Sprintf(`[{"workload":"prod/chat","component":"engine","instance":0,
+		"policy":"nodehealth","reason":"NodeUnhealthy","outcome":"stalled",
+		"dispatchStatus":"stalled","dispatchReason":%q}]`, code)
+	got := projectFixture(cycle(row)).Content.Recommendations
+	if len(got) != 1 || got[0].DispatchReason != code {
+		t.Errorf("dispatch reason %q: %+v", code, got)
+	}
+}
+
 // TestEveryDispatchReasonProjects checks the projector accepts every dispatch
-// reason Alfred's dispatcher declares, and that the dispatcher writes none it
-// does not declare. A reason missing from the whitelist would drop its whole
-// row from the report.
+// reason Alfred's dispatcher declares. A reason missing from the whitelist
+// would drop its whole row from the report.
 func TestEveryDispatchReasonProjects(t *testing.T) {
 	source, err := os.ReadFile("../../alfred/engine/dispatch_reasons.go")
 	if err != nil {
@@ -24,18 +38,21 @@ func TestEveryDispatchReasonProjects(t *testing.T) {
 		t.Fatalf("found only %d dispatch reasons in engine/dispatch_reasons.go; the scan no longer matches it", len(declared))
 	}
 	for _, m := range declared {
-		if !validDispatchReason(string(m[1])) {
-			t.Errorf("dispatch reason %q is not projected", m[1])
-		}
+		checkDispatchProjection(t, string(m[1]))
 	}
+}
+
+// TestDispatcherUsesDeclaredReasonConstants flags capitalized string literals
+// in dispatcher source files outside dispatch_reasons.go so new dispatch
+// reasons are declared in one place rather than written inline.
+func TestDispatcherUsesDeclaredReasonConstants(t *testing.T) {
 	files, err := filepath.Glob("../../alfred/engine/dispatch*.go")
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(files) == 0 {
+		t.Fatalf("dispatcher files %v: %v", files, err)
 	}
-	// A capitalized word in quotes is a reason, wherever it is written,
-	// unless it is one of these: object kinds, and the breaker's outcomes.
-	literal := regexp.MustCompile(`"([A-Z][A-Za-z]+)"`)
+	capitalizedWord := regexp.MustCompile(`^[A-Z][A-Za-z]+$`)
 	notReasons := map[string]bool{"InferenceService": true, "Node": true, "Pod": true, "SF": true}
+	fset := token.NewFileSet()
 	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") || filepath.Base(file) == "dispatch_reasons.go" {
 			continue
@@ -44,10 +61,21 @@ func TestEveryDispatchReasonProjects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range literal.FindAllSubmatch(source, -1) {
-			if !notReasons[string(m[1])] {
-				t.Errorf("%s writes the reason %q as a literal, not from engine/dispatch_reasons.go", filepath.Base(file), m[1])
+		var s scanner.Scanner
+		s.Init(fset.AddFile(file, fset.Base(), len(source)), source, nil, 0)
+		for {
+			_, tok, lit := s.Scan()
+			if tok == token.EOF {
+				break
 			}
+			if tok != token.STRING {
+				continue
+			}
+			val, err := strconv.Unquote(lit)
+			if err != nil || !capitalizedWord.MatchString(val) || notReasons[val] {
+				continue
+			}
+			t.Errorf("%s writes capitalized literal %q outside engine/dispatch_reasons.go", filepath.Base(file), val)
 		}
 	}
 }
