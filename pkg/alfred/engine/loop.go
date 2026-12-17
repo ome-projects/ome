@@ -229,11 +229,12 @@ func (l *DecisionLoop) refresh(ctx context.Context) error {
 // caller.
 func (l *DecisionLoop) RunOnce(ctx context.Context) {
 	started := l.now()
-	snap, cfg, err := l.observation(ctx)
+	snap, err := l.observation(ctx)
 	if err != nil {
 		l.Log.Error(err, "skipping decision pass")
 		return
 	}
+	cfg := snap.Config
 	snap = l.withMoveHoldoffs(ctx, snap)
 
 	l.Reporter.ReportOMENativeState(snap.OMENativeExecutor.Available)
@@ -273,27 +274,33 @@ func (l *DecisionLoop) RunOnce(ctx context.Context) {
 	l.Metrics.DecisionLoopDuration.Observe(l.now().Sub(started).Seconds())
 }
 
-// observation returns the configuration in force and a snapshot observed
-// under it. The latest snapshot is refreshed first when it was observed under
-// another configuration, such as the built-in defaults before the first
-// accepted document; if the refresh fails, there is nothing to decide on.
-// The snapshot is read before the configuration: a snapshot published after
-// a reload, by a pass that began before it, then never matches.
-func (l *DecisionLoop) observation(ctx context.Context) (*snapshot.ClusterSnapshot, *config.Config, error) {
-	snap := l.Snapshots.Latest()
-	cfg := l.Store.Get()
-	if snap != nil && snap.Config == cfg {
-		return snap, cfg, nil
+// observation returns a snapshot observed under the configuration in force.
+// The latest snapshot is refreshed once when absent or observed under another
+// configuration, such as the built-in defaults before the first accepted
+// document; if the refresh fails, there is nothing to decide on.
+func (l *DecisionLoop) observation(ctx context.Context) (*snapshot.ClusterSnapshot, error) {
+	if snap := l.matchingSnapshot(); snap != nil {
+		return snap, nil
 	}
 	if err := l.refresh(ctx); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	snap = l.Snapshots.Latest()
-	cfg = l.Store.Get()
+	if snap := l.matchingSnapshot(); snap != nil {
+		return snap, nil
+	}
+	return nil, errors.New("no snapshot observed under the configuration in force")
+}
+
+// matchingSnapshot returns the latest snapshot if it was observed under the
+// configuration in force. The snapshot is read before the configuration so an
+// observation started before a reload and published after it never matches.
+func (l *DecisionLoop) matchingSnapshot() *snapshot.ClusterSnapshot {
+	snap := l.Snapshots.Latest()
+	cfg := l.Store.Get()
 	if snap == nil || snap.Config != cfg {
-		return nil, nil, errors.New("no snapshot observed under the configuration in force")
+		return nil
 	}
-	return snap, cfg, nil
+	return snap
 }
 
 func (l *DecisionLoop) now() time.Time {

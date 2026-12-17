@@ -150,16 +150,22 @@ func main() {
 	restConfig := ctrl.GetConfigOrDie()
 	store := config.NewStore()
 	leaderLock := &configLock{store: store}
+	election := leaderelection.Options{
+		LeaderElection:          opts.enableLeaderElection,
+		LeaderElectionID:        leaderElectionID,
+		LeaderElectionNamespace: opts.namespace,
+		RenewDeadline:           renewDeadline,
+	}
 	mgr, err := ctrl.NewManager(restConfig, manager.Options{
 		Scheme:                              scheme,
 		Metrics:                             metricsserver.Options{BindAddress: opts.metricsAddr},
 		HealthProbeBindAddress:              opts.probeAddr,
-		LeaderElection:                      opts.enableLeaderElection,
-		LeaderElectionID:                    leaderElectionID,
-		LeaderElectionNamespace:             opts.namespace,
+		LeaderElection:                      election.LeaderElection,
+		LeaderElectionID:                    election.LeaderElectionID,
+		LeaderElectionNamespace:             election.LeaderElectionNamespace,
 		LeaderElectionResourceLockInterface: leaderLock,
 		LeaseDuration:                       ptr(leaseDuration),
-		RenewDeadline:                       ptr(renewDeadline),
+		RenewDeadline:                       &election.RenewDeadline,
 		RetryPeriod:                         ptr(retryPeriod),
 		Cache: cache.Options{
 			ByObject: map[client.Object]cache.ByObject{
@@ -180,16 +186,13 @@ func main() {
 		setupLog.Error(err, "unable to create manager")
 		os.Exit(1)
 	}
-	if opts.enableLeaderElection {
+	if election.LeaderElection {
 		// The Lease's events go through the manager's recorder, which exists
 		// only once the manager does; the manager reads the lock only when
 		// it starts.
-		leaderLock.Interface, err = leaderelection.NewResourceLock(rest.CopyConfig(restConfig), mgr, leaderelection.Options{
-			LeaderElection:          true,
-			LeaderElectionID:        leaderElectionID,
-			LeaderElectionNamespace: opts.namespace,
-			RenewDeadline:           renewDeadline,
-		})
+		leaderLock.Interface, err = leaderelection.NewResourceLock(
+			rest.CopyConfig(restConfig), mgr, election,
+		)
 		if err != nil {
 			setupLog.Error(err, "unable to create the leader election lock")
 			os.Exit(1)

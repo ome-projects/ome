@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -150,13 +150,22 @@ func TestStartupWithoutAConfigThenWithOne(t *testing.T) {
 		return strings.Contains(body, sample+"\n")
 	}
 	leaseHolder := func() string {
+		t.Helper()
 		var lease coordinationv1.Lease
-		if err := admin.Get(ctx, client.ObjectKey{Namespace: "ome", Name: leaderElectionID}, &lease); err != nil || lease.Spec.HolderIdentity == nil {
+		err := admin.Get(ctx, client.ObjectKey{Namespace: "ome", Name: leaderElectionID}, &lease)
+		if apierrors.IsNotFound(err) {
+			return ""
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lease.Spec.HolderIdentity == nil {
 			return ""
 		}
 		return *lease.Spec.HolderIdentity
 	}
 	decided := func() bool {
+		t.Helper()
 		var record corev1.ConfigMap
 		if err := admin.Get(ctx, client.ObjectKey{Namespace: "ome", Name: "alfred-recommendations"}, &record); err != nil {
 			t.Fatal(err)
@@ -177,10 +186,20 @@ func TestStartupWithoutAConfigThenWithOne(t *testing.T) {
 	})
 	// A replica that contended would have taken the vacant Lease by now.
 	time.Sleep(2 * retryPeriod)
-	got := fmt.Sprintf("/healthz %d, /readyz %d, alfred_config_loaded 0: %t, Lease holder %q, decided: %t",
-		status("/healthz"), status("/readyz"), exports("alfred_config_loaded 0"), leaseHolder(), decided())
-	if want := `/healthz 200, /readyz 500, alfred_config_loaded 0: true, Lease holder "", decided: false`; got != want {
-		t.Fatalf("without a configuration: %s; want %s", got, want)
+	if got := status("/healthz"); got != http.StatusOK {
+		t.Errorf("healthz = %d", got)
+	}
+	if got := status("/readyz"); got != http.StatusInternalServerError {
+		t.Errorf("readyz = %d", got)
+	}
+	if !exports("alfred_config_loaded 0") {
+		t.Error("missing zero gauge")
+	}
+	if got := leaseHolder(); got != "" {
+		t.Errorf("Lease holder = %q", got)
+	}
+	if decided() {
+		t.Error("unexpected decision")
 	}
 
 	if err := admin.Create(ctx, &corev1.ConfigMap{

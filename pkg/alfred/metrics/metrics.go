@@ -6,6 +6,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	"sigs.k8s.io/ome/pkg/alfred/config"
 )
 
 // Metrics holds every Alfred series. Snapshot-derived gauges are published by
@@ -191,7 +193,7 @@ func New(reg prometheus.Registerer) *Metrics {
 // accepted configuration stays in force, so a later failure keeps the gauge.
 func (m *Metrics) ObserveConfigReload(outcome string) {
 	m.PolicyReload.WithLabelValues(outcome).Inc()
-	if outcome == "success" {
+	if outcome == config.OutcomeSuccess {
 		m.ConfigLoaded.Set(1)
 	}
 }

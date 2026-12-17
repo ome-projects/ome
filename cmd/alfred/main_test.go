@@ -503,15 +503,18 @@ func TestReadinessFollowsAcceptedConfig(t *testing.T) {
 	for _, step := range []struct {
 		name     string
 		document string
+		wantErr  bool
 		want     int
 	}{
 		{name: "no document", want: http.StatusInternalServerError},
-		{name: "rejected first document", document: "schemaVersion: 2", want: http.StatusInternalServerError},
+		{name: "rejected first document", document: "schemaVersion: 2", wantErr: true, want: http.StatusInternalServerError},
 		{name: "accepted document", document: "schemaVersion: 1", want: http.StatusOK},
-		{name: "rejected edit", document: "schemaVersion: 2", want: http.StatusOK},
+		{name: "rejected edit", document: "schemaVersion: 2", wantErr: true, want: http.StatusOK},
 	} {
 		if step.document != "" {
-			_, _ = store.Update([]byte(step.document))
+			if _, err := store.Update([]byte(step.document)); (err != nil) != step.wantErr {
+				t.Fatalf("%s: Update(%q) err = %v, wantErr = %t", step.name, step.document, err, step.wantErr)
+			}
 		}
 		rec := httptest.NewRecorder()
 		readyz.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))

@@ -127,11 +127,12 @@ func (p *stubPolicy) Evaluate(*snapshot.ClusterSnapshot, *config.Config) []polic
 
 func newTestLoop(t *testing.T, snap *snapshot.ClusterSnapshot, p policy.Policy) (*DecisionLoop, *Reporter, chan struct{}) {
 	t.Helper()
+	return newTestLoopWithStore(t, acceptedDefaults(t), snap, p)
+}
+
+func newTestLoopWithStore(t *testing.T, store *config.Store, snap *snapshot.ClusterSnapshot, p policy.Policy) (*DecisionLoop, *Reporter, chan struct{}) {
+	t.Helper()
 	reporter, m, _, _ := newTestReporter(t, recommendationsCM(nil))
-	store := config.NewStore()
-	if _, err := store.Update([]byte("schemaVersion: 1")); err != nil {
-		t.Fatal(err)
-	}
 	early := make(chan struct{}, 1)
 	loop := &DecisionLoop{
 		Store:     store,

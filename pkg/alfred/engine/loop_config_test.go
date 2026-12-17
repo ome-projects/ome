@@ -9,8 +9,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/go-logr/logr"
-	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
@@ -50,83 +48,75 @@ func countWrites(writes *atomic.Int64) interceptor.Funcs {
 	}
 }
 
-// signalWaiting returns a logger that signals once the decision loop starts
-// waiting for a configuration.
-func signalWaiting() (logr.Logger, <-chan struct{}) {
-	waiting := make(chan struct{}, 1)
-	return funcr.New(func(_, args string) {
-		if strings.Contains(args, "no configuration accepted yet") {
-			waiting <- struct{}{}
-		}
-	}, funcr.Options{}), waiting
-}
-
 // TestStartRunsNoPolicyBeforeAConfigIsAccepted: a leader whose store holds no
 // accepted configuration, none yet or only a rejected one, evaluates nothing,
 // emits no Event and writes nothing, here neither a node signal nor the end
 // of an open TPU drain. The built-in defaults would have done both.
 func TestStartRunsNoPolicyBeforeAConfigIsAccepted(t *testing.T) {
-	var writes atomic.Int64
-	cluster := newFenceCluster().partition("A", fenceOn("A", fenceNow.Add(time.Hour))).
-		partition("E").full("C").instance("prod/a", "A-0")
-	cluster.b.WithNode("sick", "h100", 8, testutil.NodeUnhealthy("GpuUnhealthy"))
-	loop, x := holdoffLoop(t, cluster.build(), countWrites(&writes))
-	loop.Policies = append(loop.Policies, &nodehealth.Policy{})
-	loop.Store = config.NewStore()
-	source := loop.Snapshots.(*stubSource)
-	var reads atomic.Int64
-	source.onLatest = func() { reads.Add(1) }
-	loop.Reporter.Client = interceptor.NewClient(loop.Reporter.Client.(client.WithWatch), countWrites(&writes))
-	writes.Store(0)
-	var waiting <-chan struct{}
-	loop.Log, waiting = signalWaiting()
+	synctest.Test(t, func(t *testing.T) {
+		var writes atomic.Int64
+		cluster := newFenceCluster().partition("A", fenceOn("A", fenceNow.Add(time.Hour))).
+			partition("E").full("C").instance("prod/a", "A-0")
+		cluster.b.WithNode("sick", "h100", 8, testutil.NodeUnhealthy("GpuUnhealthy"))
+		loop, x := holdoffLoop(t, cluster.build(), countWrites(&writes))
+		loop.Policies = append(loop.Policies, &nodehealth.Policy{})
+		loop.Store = config.NewStore()
+		source := loop.Snapshots.(*stubSource)
+		var reads atomic.Int64
+		source.onLatest = func() { reads.Add(1) }
+		loop.Reporter.Client = interceptor.NewClient(loop.Reporter.Client.(client.WithWatch), countWrites(&writes))
+		writes.Store(0)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- loop.Start(ctx) }()
-	receiveSignal(t, waiting, "the wait for a configuration")
-	if _, err := loop.Store.Update([]byte("schemaVersion: 2")); err == nil {
-		t.Fatal("schemaVersion 2 was accepted")
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- loop.Start(ctx) }()
+		synctest.Wait()
+		if len(done) != 0 {
+			t.Fatalf("Start returned before shutdown: %v", <-done)
+		}
+		if _, err := loop.Store.Update([]byte("schemaVersion: 2")); err == nil {
+			t.Fatal("schemaVersion 2 was accepted")
+		}
+		synctest.Wait()
+		if len(done) != 0 {
+			t.Fatalf("Start returned after a rejected document: %v", <-done)
+		}
+		cancel()
+		if err := <-done; err != nil {
 			t.Fatalf("Start returned error on shutdown: %v", err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Start did not stop while waiting for a configuration")
-	}
 
-	if reads.Load() != 0 || source.refreshed.Load() != 0 {
-		t.Fatalf("decision pass without a configuration: %d snapshot reads, %d refreshes", reads.Load(), source.refreshed.Load())
-	}
-	recorder := loop.Reporter.Recorder.(*record.FakeRecorder)
-	if events := append(drainEvents(recorder), x.events()...); len(events) != 0 {
-		t.Fatalf("events without a configuration: %q", events)
-	}
-	if got := writes.Load(); got != 0 {
-		t.Fatalf("writes without a configuration = %d, want 0", got)
-	}
-	if !x.fencedAny(t, "A") {
-		t.Fatal("the drain ended without a configuration")
-	}
+		if reads.Load() != 0 || source.refreshed.Load() != 0 {
+			t.Fatalf("decision pass without a configuration: %d snapshot reads, %d refreshes", reads.Load(), source.refreshed.Load())
+		}
+		recorder := loop.Reporter.Recorder.(*record.FakeRecorder)
+		if events := append(drainEvents(recorder), x.events()...); len(events) != 0 {
+			t.Fatalf("events without a configuration: %q", events)
+		}
+		if got := writes.Load(); got != 0 {
+			t.Fatalf("writes without a configuration = %d, want 0", got)
+		}
+		if !x.fencedAny(t, "A") {
+			t.Fatal("the drain ended without a configuration")
+		}
 
-	// The built-in defaults turn TPU defragmentation off and node health on:
-	// accepted as a document, they end the drain and signal the node.
-	if _, err := loop.Store.Update([]byte("schemaVersion: 1")); err != nil {
-		t.Fatal(err)
-	}
-	loop.RunOnce(context.Background())
-	if !x.released(t, "A") {
-		t.Fatal("the defaults did not end the drain")
-	}
-	if events := strings.Join(drainEvents(recorder), "\n"); !strings.Contains(events, "NodeRepairNeeded node sick") {
-		t.Fatalf("the defaults did not signal the unhealthy node: %q", events)
-	}
-	if writes.Load() == 0 {
-		t.Fatal("a pass under the defaults wrote nothing")
-	}
+		// The built-in defaults turn TPU defragmentation off and node health on:
+		// accepted as a document, they end the drain and signal the node.
+		if _, err := loop.Store.Update([]byte("schemaVersion: 1")); err != nil {
+			t.Fatal(err)
+		}
+		loop.RunOnce(context.Background())
+		if !x.released(t, "A") {
+			t.Fatal("the defaults did not end the drain")
+		}
+		if events := strings.Join(drainEvents(recorder), "\n"); !strings.Contains(events, "NodeRepairNeeded node sick") {
+			t.Fatalf("the defaults did not signal the unhealthy node: %q", events)
+		}
+		if writes.Load() == 0 {
+			t.Fatal("a pass under the defaults wrote nothing")
+		}
+	})
 }
 
 // evaluation is what one policy evaluation saw.
@@ -147,38 +137,48 @@ func (p *recordingPolicy) Evaluate(snap *snapshot.ClusterSnapshot, cfg *config.C
 	return nil
 }
 
+func (p *recordingPolicy) onlyEvaluation(t *testing.T) evaluation {
+	t.Helper()
+	if got := len(p.seen); got != 1 {
+		t.Fatalf("evaluations = %d, want 1", got)
+	}
+	return <-p.seen
+}
+
 // TestStartFirstAcceptedConfigStartsPolicies: the first accepted document
 // starts the decision loop at once, on a snapshot observed under it rather
 // than under the built-in defaults, and arms the regular deadline from its
 // interval.
 func TestStartFirstAcceptedConfigStartsPolicies(t *testing.T) {
-	p := &recordingPolicy{seen: make(chan evaluation, 4)}
-	loop, _, _ := newTestLoop(t, scenario().Build(), p)
-	store := config.NewStore()
-	loop.Store = store
-	p.source = loop.Snapshots.(*stubSource)
-	var waiting <-chan struct{}
-	loop.Log, waiting = signalWaiting()
-	_, created, _ := startWithNotifyingClock(t, loop)
+	synctest.Test(t, func(t *testing.T) {
+		p := &recordingPolicy{seen: make(chan evaluation, 4)}
+		store := config.NewStore()
+		loop, _, _ := newTestLoopWithStore(t, store, scenario().Build(), p)
+		p.source = loop.Snapshots.(*stubSource)
+		_, created, _ := startWithNotifyingClock(t, loop)
 
-	receiveSignal(t, waiting, "the wait for a configuration")
-	if _, err := store.Update([]byte("schemaVersion: 1\ndecisionLoopInterval: 1m")); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-p.seen:
-		if got.cfg != store.Get() || got.observed != store.Get() {
-			t.Fatal("the first pass did not run under the accepted configuration")
+		synctest.Wait()
+		if len(p.seen) != 0 || len(created) != 0 {
+			t.Fatalf("loop acted before a configuration was accepted: %d evaluations, %d timers", len(p.seen), len(created))
 		}
-		if got.refreshes != 1 {
-			t.Fatalf("the first pass followed %d snapshot refreshes, want 1", got.refreshes)
+		if _, err := store.Update([]byte("schemaVersion: 1\ndecisionLoopInterval: 1m")); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the accepted configuration did not start the decision loop")
-	}
-	if got := receiveDuration(t, created, "regular timer creation"); got != time.Minute {
-		t.Fatalf("regular interval = %v, want the accepted 1m", got)
-	}
+		select {
+		case got := <-p.seen:
+			if got.cfg != store.Get() || got.observed != store.Get() {
+				t.Fatal("the first pass did not run under the accepted configuration")
+			}
+			if got.refreshes != 1 {
+				t.Fatalf("the first pass followed %d snapshot refreshes, want 1", got.refreshes)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the accepted configuration did not start the decision loop")
+		}
+		if got := receiveDuration(t, created, "regular timer creation"); got != time.Minute {
+			t.Fatalf("regular interval = %v, want the accepted 1m", got)
+		}
+	})
 }
 
 // TestRunOnceDecidesOnlyOnASnapshotOfTheConfigInForce: after a reload from
@@ -192,7 +192,7 @@ func TestRunOnceDecidesOnlyOnASnapshotOfTheConfigInForce(t *testing.T) {
 	p.source = source
 	recorder := reporter.Recorder.(*record.FakeRecorder)
 	loop.RunOnce(context.Background())
-	if got := <-p.seen; got.observed != loop.Store.Get() {
+	if got := p.onlyEvaluation(t); got.observed != loop.Store.Get() {
 		t.Fatal("the pass under the first document did not use its snapshot")
 	}
 	drainEvents(recorder)
@@ -200,14 +200,7 @@ func TestRunOnceDecidesOnlyOnASnapshotOfTheConfigInForce(t *testing.T) {
 	if _, err := loop.Store.Update([]byte("schemaVersion: 1\nmode: execute")); err != nil {
 		t.Fatal(err)
 	}
-	var failing atomic.Bool
-	failing.Store(true)
-	source.refresh = func(context.Context) error {
-		if failing.Load() {
-			return errors.New("list nodes failed")
-		}
-		return nil
-	}
+	source.refresh = func(context.Context) error { return errors.New("list nodes failed") }
 	for range 2 {
 		loop.RunOnce(context.Background())
 	}
@@ -218,12 +211,71 @@ func TestRunOnceDecidesOnlyOnASnapshotOfTheConfigInForce(t *testing.T) {
 		t.Fatalf("events from a skipped pass: %q", events)
 	}
 
-	failing.Store(false)
+	source.refresh = nil
 	loop.RunOnce(context.Background())
-	got := <-p.seen
+	got := p.onlyEvaluation(t)
 	if got.cfg != loop.Store.Get() || got.observed != loop.Store.Get() || got.cfg.Mode != config.ModeExecute {
 		t.Fatalf("the pass after the refresh used mode %q and a snapshot of another configuration", got.cfg.Mode)
 	}
+}
+
+type fencedHostFixture struct {
+	loop      *DecisionLoop
+	reporter  *Reporter
+	obs       *observer.Loop
+	cl        client.Client
+	hostName  string
+	failLists atomic.Bool
+}
+
+func newFencedHostFixture(t *testing.T) *fencedHostFixture {
+	t.Helper()
+	loop, reporter, _ := newTestLoopWithStore(t, config.NewStore(), nil, &nodehealth.Policy{})
+	fence, err := tpudefrag.Fence{
+		Drain: "prior", Unit: "2x2x4", Partition: "a",
+		Deadline: testNow.Add(time.Hour), FencedAt: testNow.Add(-time.Hour),
+	}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "host",
+			UID:         "host-uid",
+			Annotations: map[string]string{snapshot.DefragmentationFenceAnnotation: fence},
+		},
+		Spec: corev1.NodeSpec{Unschedulable: true},
+		Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+			{Type: "GpuUnhealthy", Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(testNow.Add(-time.Hour))},
+			{Type: "HardwareFault", Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(testNow.Add(-24 * time.Hour))},
+		}},
+	}
+	scheme := dispatchTestScheme(t)
+	if err := v1beta1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	f := &fencedHostFixture{loop: loop, reporter: reporter, hostName: host.Name}
+	f.cl = fake.NewClientBuilder().WithScheme(scheme).WithObjects(host).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if f.failLists.Load() {
+				return errors.New("list failed")
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}).Build()
+	f.obs = &observer.Loop{Reader: f.cl, Store: loop.Store, Metrics: loop.Metrics, Now: loop.Now}
+	loop.Snapshots = f.obs
+	loop.Fencer = &DefragmentationFencer{Client: f.cl, Reader: f.cl, Now: loop.Now, Recorder: reporter.Recorder}
+	return f
+}
+
+func (f *fencedHostFixture) hostState(t *testing.T) (cordoned, fenced bool) {
+	t.Helper()
+	var got corev1.Node
+	if err := f.cl.Get(context.Background(), client.ObjectKey{Name: f.hostName}, &got); err != nil {
+		t.Fatal(err)
+	}
+	return got.Spec.Unschedulable, got.Annotations[snapshot.DefragmentationFenceAnnotation] != ""
 }
 
 // TestFirstDecisionUsesASnapshotOfTheAcceptedConfig: a node holds an old TPU
@@ -243,95 +295,65 @@ func TestFirstDecisionUsesASnapshotOfTheAcceptedConfig(t *testing.T) {
 	)
 	for _, order := range []string{acceptFirst, observeFirst, failingFirst} {
 		t.Run(order, func(t *testing.T) {
-			ctx := context.Background()
-			loop, reporter, _ := newTestLoop(t, nil, &nodehealth.Policy{})
-			loop.Store = config.NewStore()
-			accept := func() {
-				t.Helper()
-				if _, err := loop.Store.Update([]byte(doc)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			fence, err := tpudefrag.Fence{Drain: "prior", Unit: "2x2x4", Partition: "a",
-				Deadline: testNow.Add(time.Hour), FencedAt: testNow.Add(-time.Hour)}.Encode()
-			if err != nil {
-				t.Fatal(err)
-			}
-			host := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{Name: "host", UID: "host-uid",
-					Annotations: map[string]string{snapshot.DefragmentationFenceAnnotation: fence}},
-				Spec: corev1.NodeSpec{Unschedulable: true},
-				Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
-					{Type: "GpuUnhealthy", Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(testNow.Add(-time.Hour))},
-					{Type: "HardwareFault", Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(testNow.Add(-24 * time.Hour))},
-				}},
-			}
-			scheme := dispatchTestScheme(t)
-			if err := v1beta1.AddToScheme(scheme); err != nil {
-				t.Fatal(err)
-			}
-			var failLists atomic.Bool
-			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(host).WithInterceptorFuncs(interceptor.Funcs{
-				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-					if failLists.Load() {
-						return errors.New("list failed")
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.Background()
+				f := newFencedHostFixture(t)
+				accept := func() {
+					t.Helper()
+					if _, err := f.loop.Store.Update([]byte(doc)); err != nil {
+						t.Fatal(err)
 					}
-					return c.List(ctx, list, opts...)
-				},
-			}).Build()
-			hostState := func() (cordoned, fenced bool) {
-				t.Helper()
-				var got corev1.Node
-				if err := cl.Get(ctx, client.ObjectKey{Name: host.Name}, &got); err != nil {
+				}
+
+				if order == acceptFirst {
+					accept()
+				}
+				if err := f.obs.Refresh(ctx); err != nil {
 					t.Fatal(err)
 				}
-				return got.Spec.Unschedulable, got.Annotations[snapshot.DefragmentationFenceAnnotation] != ""
-			}
-			obs := &observer.Loop{Reader: cl, Store: loop.Store, Metrics: loop.Metrics, Now: loop.Now}
-			loop.Snapshots = obs
-			loop.Fencer = &DefragmentationFencer{Client: cl, Reader: cl, Now: loop.Now, Recorder: reporter.Recorder}
+				if order == observeFirst {
+					accept()
+				}
+				clk, created, resets := startWithNotifyingClock(t, f.loop)
+				if order == failingFirst {
+					synctest.Wait()
+					f.failLists.Store(true)
+					accept()
+				}
+				interval := receiveDuration(t, created, "regular timer creation")
+				if order == failingFirst {
+					// A regular pass, with no early signal, must not fall back to
+					// the snapshot observed under the defaults either.
+					clk.Step(interval)
+					receiveDuration(t, resets, "first regular pass")
+				}
 
-			if order == acceptFirst {
-				accept()
-			}
-			if err := obs.Refresh(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if order == observeFirst {
-				accept()
-			}
-			var waiting <-chan struct{}
-			loop.Log, waiting = signalWaiting()
-			clk, created, resets := startWithNotifyingClock(t, loop)
-			if order == failingFirst {
-				receiveSignal(t, waiting, "the wait for a configuration")
-				failLists.Store(true)
-				accept()
-			}
-			interval := receiveDuration(t, created, "regular timer creation")
-			if order == failingFirst {
-				// A regular pass, with no early signal, must not fall back to
-				// the snapshot observed under the defaults either.
+				cordoned, fenced := f.hostState(t)
+				events := drainEvents(f.reporter.Recorder.(*record.FakeRecorder))
+				_, recorded := nodeRecord(t, f.reporter.Client, f.hostName)
+				if order == failingFirst && (!cordoned || !fenced) {
+					t.Errorf("failed refresh: cordoned=%t fenced=%t", cordoned, fenced)
+				}
+				if cordoned && !fenced {
+					t.Error("cordon without fence")
+				}
+				if hasEvent(events, "NodeRepairNeeded") {
+					t.Errorf("repair event: %q", events)
+				}
+				if recorded {
+					t.Error("unexpected node record")
+				}
+
+				f.failLists.Store(false)
+				if err := f.obs.Refresh(ctx); err != nil {
+					t.Fatal(err)
+				}
 				clk.Step(interval)
-				receiveDuration(t, resets, "first regular pass")
-			}
-
-			cordoned, fenced := hostState()
-			events := drainEvents(reporter.Recorder.(*record.FakeRecorder))
-			_, recorded := nodeRecord(t, reporter.Client, host.Name)
-			if (cordoned && !fenced) || hasEvent(events, "NodeRepairNeeded") || recorded {
-				t.Fatalf("decided by the defaults: cordoned=%t fenced=%t nodeRecord=%t events=%q", cordoned, fenced, recorded, events)
-			}
-
-			failLists.Store(false)
-			if err := obs.Refresh(ctx); err != nil {
-				t.Fatal(err)
-			}
-			clk.Step(interval)
-			receiveDuration(t, resets, "pass on the accepted snapshot")
-			if cordoned, fenced := hostState(); cordoned || fenced {
-				t.Fatalf("after a pass on the accepted snapshot: cordoned=%t fenced=%t, want the node released", cordoned, fenced)
-			}
+				receiveDuration(t, resets, "pass on the accepted snapshot")
+				if cordoned, fenced := f.hostState(t); cordoned || fenced {
+					t.Fatalf("after a pass on the accepted snapshot: cordoned=%t fenced=%t, want the node released", cordoned, fenced)
+				}
+			})
 		})
 	}
 }
@@ -339,24 +361,22 @@ func TestFirstDecisionUsesASnapshotOfTheAcceptedConfig(t *testing.T) {
 // TestStartIgnoresEarlyTicksBeforeAConfigIsAccepted: an early tick cannot
 // start a pass while no configuration is in force.
 func TestStartIgnoresEarlyTicksBeforeAConfigIsAccepted(t *testing.T) {
-	p := &stubPolicy{}
-	loop, _, _ := newTestLoop(t, scenario().Build(), p)
-	loop.Store = config.NewStore()
-	early := make(chan struct{})
-	loop.EarlyTick = early
-	var waiting <-chan struct{}
-	loop.Log, waiting = signalWaiting()
-	startWithNotifyingClock(t, loop)
-
-	receiveSignal(t, waiting, "the wait for a configuration")
-	select {
-	case early <- struct{}{}:
-		t.Fatal("the decision loop took an early tick without a configuration")
-	case <-time.After(50 * time.Millisecond):
-	}
-	if calls := atomic.LoadInt64(&p.calls); calls != 0 {
-		t.Fatalf("policy calls without a configuration = %d, want 0", calls)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p := &stubPolicy{}
+		loop, _, early := newTestLoopWithStore(t, config.NewStore(), scenario().Build(), p)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() { _ = loop.Start(ctx) }()
+		synctest.Wait()
+		early <- struct{}{} // The fixture's channel has one slot.
+		synctest.Wait()
+		if len(early) != 1 {
+			t.Fatal("early tick consumed")
+		}
+		if got := atomic.LoadInt64(&p.calls); got != 0 {
+			t.Fatalf("policy calls = %d, want 0", got)
+		}
+	})
 }
 
 // TestRunOnceAfterAReloadDuringItsRefresh: a refresh forced by a reload can
@@ -396,10 +416,7 @@ func TestRunOnceAfterAReloadDuringItsRefresh(t *testing.T) {
 				}
 				return
 			}
-			if len(p.seen) != 1 {
-				t.Fatalf("%d evaluations, want 1", len(p.seen))
-			}
-			if got := <-p.seen; got.cfg != loop.Store.Get() || got.observed != loop.Store.Get() {
+			if got := p.onlyEvaluation(t); got.cfg != loop.Store.Get() || got.observed != loop.Store.Get() {
 				t.Fatal("the pass did not decide under the newest document on its snapshot")
 			}
 		})

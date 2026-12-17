@@ -234,8 +234,12 @@ func TestStoreLoaded(t *testing.T) {
 				if doc == good {
 					wantOutcome = OutcomeSuccess
 				}
-				if outcome, err := store.Update([]byte(doc)); outcome != wantOutcome {
-					t.Fatalf("Update(%q) = %s, %v; want %s", doc, outcome, err, wantOutcome)
+				outcome, err := store.Update([]byte(doc))
+				if outcome != wantOutcome {
+					t.Fatalf("outcome = %q, want %q", outcome, wantOutcome)
+				}
+				if (err != nil) != (wantOutcome == OutcomeFailure) {
+					t.Fatalf("Update(%q): %v", doc, err)
 				}
 			}
 			if got := store.Loaded(); got != tc.wantLoaded {

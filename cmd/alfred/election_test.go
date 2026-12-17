@@ -161,9 +161,14 @@ func TestOnlyAReplicaWithAnAcceptedConfigTakesTheLease(t *testing.T) {
 		configured.apply(t, good)
 		time.Sleep(3 * leaseDuration)
 		synctest.Wait()
-		if got := holder(); got != "configured" || configured.policy.passes.Load() == 0 || unconfigured.policy.passes.Load() != 0 {
-			t.Fatalf("holder=%s decisions(configured/unconfigured)=%d/%d, want the configured replica deciding",
-				got, configured.policy.passes.Load(), unconfigured.policy.passes.Load())
+		if got := holder(); got != "configured" {
+			t.Errorf("Lease holder = %q, want configured", got)
+		}
+		if configured.policy.passes.Load() == 0 {
+			t.Error("leader never decided")
+		}
+		if got := unconfigured.policy.passes.Load(); got != 0 {
+			t.Errorf("other replica decisions = %d, want 0", got)
 		}
 
 		// The leader stops and its Lease expires; the replica without a
@@ -171,9 +176,11 @@ func TestOnlyAReplicaWithAnAcceptedConfigTakesTheLease(t *testing.T) {
 		configured.stop()
 		time.Sleep(3 * leaseDuration)
 		synctest.Wait()
-		if got := holder(); got != "configured" || unconfigured.policy.passes.Load() != 0 {
-			t.Fatalf("holder=%s decisions=%d, want the expired Lease untouched by the unconfigured replica",
-				got, unconfigured.policy.passes.Load())
+		if got := holder(); got != "configured" {
+			t.Errorf("Lease holder after expiry = %q, want configured", got)
+		}
+		if got := unconfigured.policy.passes.Load(); got != 0 {
+			t.Errorf("other replica decisions after expiry = %d, want 0", got)
 		}
 
 		// A document it accepts makes it eligible: it takes the Lease once it
@@ -181,8 +188,11 @@ func TestOnlyAReplicaWithAnAcceptedConfigTakesTheLease(t *testing.T) {
 		unconfigured.apply(t, good)
 		time.Sleep(2 * leaseDuration)
 		synctest.Wait()
-		if got := holder(); got != "unconfigured" || unconfigured.policy.passes.Load() == 0 {
-			t.Fatalf("holder=%s decisions=%d, want the newly configured replica deciding", got, unconfigured.policy.passes.Load())
+		if got := holder(); got != "unconfigured" {
+			t.Errorf("Lease holder after acceptance = %q, want unconfigured", got)
+		}
+		if unconfigured.policy.passes.Load() == 0 {
+			t.Error("newly configured replica never decided")
 		}
 		unconfigured.stop()
 	})
@@ -191,20 +201,22 @@ func TestOnlyAReplicaWithAnAcceptedConfigTakesTheLease(t *testing.T) {
 // TestConfigLockStopsWaitingWhenItsContextEnds: a replica that waits for a
 // configuration before it reads the Lease can still shut down.
 func TestConfigLockStopsWaitingWhenItsContextEnds(t *testing.T) {
-	lock := &configLock{store: config.NewStore()}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := lock.Get(ctx)
-		done <- err
-	}()
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
+	synctest.Test(t, func(t *testing.T) {
+		lock := &configLock{store: config.NewStore()}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := lock.Get(ctx)
+			done <- err
+		}()
+		synctest.Wait()
+		if len(done) != 0 {
+			t.Fatalf("Get returned before its context ended: %v", <-done)
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Fatalf("Get() = %v, want context.Canceled", err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Get did not return after its context ended")
-	}
+	})
 }

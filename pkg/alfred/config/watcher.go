@@ -41,22 +41,21 @@ type Watcher struct {
 	Observer ReloadObserver
 
 	// mu orders the handler's transitions and the startup check for an
-	// absent ConfigMap. Once seen is set, last is the state processed last,
-	// so an informer resync, or one disappearance observed twice, is
-	// processed once.
+	// absent ConfigMap. last is nil until the first observation; afterwards
+	// it holds the state processed last, so an informer resync, or one
+	// disappearance observed twice, is processed once.
 	mu   sync.Mutex
-	seen bool
-	last configMapState
+	last *configMapState
 }
 
 // configMapState is what the watcher observed of its ConfigMap: which object,
 // whether it holds the key, and the document. The zero value is an absent
 // ConfigMap.
 type configMapState struct {
-	exists  bool
-	uid     types.UID
-	present bool
-	raw     string
+	mapExists bool
+	uid       types.UID
+	hasKey    bool
+	raw       string
 }
 
 var _ manager.Runnable = &Watcher{}
@@ -99,10 +98,10 @@ func (w *Watcher) Start(ctx context.Context) error {
 func (w *Watcher) observeAbsentAtStart() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.seen {
+	if w.last != nil {
 		return
 	}
-	w.seen = true
+	w.last = &configMapState{}
 	w.reloadFailed(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: w.Namespace, Name: w.Name}},
 		fmt.Errorf("ConfigMap %s/%s not found", w.Namespace, w.Name))
 }
@@ -139,13 +138,13 @@ func (w *Watcher) observeDelete(obj interface{}) {
 // Apply processes one ConfigMap state. Exposed for tests; the informer path
 // funnels here.
 func (w *Watcher) Apply(cm *corev1.ConfigMap) {
-	raw, present := cm.Data[w.Key]
+	raw, hasKey := cm.Data[w.Key]
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.transition(configMapState{exists: true, uid: cm.UID, present: present, raw: raw}) {
+	if !w.transition(configMapState{mapExists: true, uid: cm.UID, hasKey: hasKey, raw: raw}) {
 		return
 	}
-	if !present {
+	if !hasKey {
 		w.reloadFailed(cm, fmt.Errorf("ConfigMap %s/%s has no %q key", cm.Namespace, cm.Name, w.Key))
 		return
 	}
@@ -162,10 +161,10 @@ func (w *Watcher) Apply(cm *corev1.ConfigMap) {
 // transition records next as the ConfigMap's state and reports whether it
 // differs from the state processed last.
 func (w *Watcher) transition(next configMapState) bool {
-	if w.seen && w.last == next {
+	if w.last != nil && *w.last == next {
 		return false
 	}
-	w.seen, w.last = true, next
+	w.last = &next
 	return true
 }
 
