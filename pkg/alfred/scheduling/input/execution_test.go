@@ -119,3 +119,127 @@ func TestExecutionSourcePodsAcceptOnlyInlineCSIVolumes(t *testing.T) {
 		}
 	}
 }
+
+// moveRules returns the node affinity OME renders on a Pod that a move created:
+// the template's required terms each gain a hostname and a node-name exclusion
+// of the old node, and the hinted nodes become a weight-50 preference.
+func moveRules(template *corev1.NodeAffinity, oldNode string, hints []string) *corev1.NodeAffinity {
+	out := template.DeepCopy()
+	if out == nil {
+		out = &corev1.NodeAffinity{}
+	}
+	hostname := corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{oldNode}}
+	name := corev1.NodeSelectorRequirement{Key: "metadata.name", Operator: corev1.NodeSelectorOpNotIn, Values: []string{oldNode}}
+	if out.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		out.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{}}}
+	}
+	for i := range out.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+		term := &out.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[i]
+		term.MatchExpressions = append(term.MatchExpressions, hostname)
+		term.MatchFields = append(term.MatchFields, name)
+	}
+	if len(hints) != 0 {
+		out.PreferredDuringSchedulingIgnoredDuringExecution = append(out.PreferredDuringSchedulingIgnoredDuringExecution, corev1.PreferredSchedulingTerm{
+			Weight: 50, Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: hints}}},
+		})
+	}
+	return out
+}
+
+// movedSource returns a single-Pod source whose runner template has the given
+// node affinity and whose live Pod has the given one.
+func movedSource(t *testing.T, template, live *corev1.NodeAffinity) (*Snapshot, Source) {
+	t.Helper()
+	objects, source := validSingleSourceObjects()
+	for _, object := range objects {
+		switch o := object.(type) {
+		case *corev1.Node:
+			o.Labels[corev1.LabelHostname] = o.Name
+		case *corev1.Pod:
+			o.Spec.Affinity = &corev1.Affinity{NodeAffinity: live.DeepCopy()}
+		}
+	}
+	if template != nil {
+		sourceIR(objects).Spec.Runners[0].Template.Spec.Affinity = &corev1.Affinity{NodeAffinity: template.DeepCopy()}
+	}
+	return captureSourceFixture(t, objects), source
+}
+
+// TestExecutionAcceptsSourceCreatedByEarlierMove checks that a Pod an earlier
+// move created can move again: its old move's rules are not part of the stable
+// template, and the replacement is modeled from the template plus this move's
+// rules only.
+func TestExecutionAcceptsSourceCreatedByEarlierMove(t *testing.T) {
+	zone := &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "topology.kubernetes.io/zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"zone-a", "zone-b"}}}},
+		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "accelerator", Operator: corev1.NodeSelectorOpExists}}},
+	}}}
+	for name, template := range map[string]*corev1.NodeAffinity{"no template affinity": nil, "template OR terms": zone} {
+		t.Run(name, func(t *testing.T) {
+			snap, source := movedSource(t, template, moveRules(template, "old-node", []string{"old-hint"}))
+			if pods, err := ExecutionSourcePods(snap, source, captureTime, time.Minute); err != nil || len(pods) != 1 {
+				t.Fatalf("a TPU slice move must accept a Pod an earlier move created: %v", err)
+			}
+			r, err := BuildExecutionRequest(snap, source, testProfiles(false), "execution", []string{"target-a"}, captureTime, time.Minute)
+			if err != nil {
+				t.Fatalf("a simulated move must accept a Pod an earlier move created: %v", err)
+			}
+			want := moveRules(template, "source-a", []string{"target-a"})
+			for i := range want.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+				want.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[i].MatchFields = nil
+			}
+			for _, pod := range r.ReplacementPods {
+				if got := pod.Spec.Affinity.NodeAffinity; !reflect.DeepEqual(got, want) {
+					t.Fatalf("replacement must carry the template and this move's rules only:\n got %+v\nwant %+v", got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestExecutionRejectsSourceAffinityNoMoveRenders checks that only the exact
+// rules a move adds are set aside: any other difference from the template
+// still stops the move.
+func TestExecutionRejectsSourceAffinityNoMoveRenders(t *testing.T) {
+	template := &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "topology.kubernetes.io/zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"zone-a"}}}},
+	}}}
+	edit := func(change func(*corev1.NodeAffinity)) *corev1.NodeAffinity {
+		live := moveRules(template, "old-node", nil)
+		change(live)
+		return live
+	}
+	terms := func(na *corev1.NodeAffinity) []corev1.NodeSelectorTerm {
+		return na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	}
+	for name, live := range map[string]*corev1.NodeAffinity{
+		"hostname pinned": edit(func(na *corev1.NodeAffinity) {
+			terms(na)[0].MatchExpressions = append(terms(na)[0].MatchExpressions, corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"target-a"}})
+		}),
+		"other key excluded": edit(func(na *corev1.NodeAffinity) {
+			terms(na)[0].MatchExpressions = append(terms(na)[0].MatchExpressions, corev1.NodeSelectorRequirement{Key: "topology.kubernetes.io/zone", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"zone-b"}})
+		}),
+		"several hosts in one exclusion": edit(func(na *corev1.NodeAffinity) {
+			terms(na)[0].MatchExpressions[1].Values = []string{"old-node", "other-node"}
+		}),
+		"template term changed": edit(func(na *corev1.NodeAffinity) {
+			terms(na)[0].MatchExpressions[0].Values = []string{"zone-b"}
+		}),
+		"extra term": edit(func(na *corev1.NodeAffinity) {
+			na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms = append(terms(na), corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpExists}}})
+		}),
+		"other preference": edit(func(na *corev1.NodeAffinity) {
+			na.PreferredDuringSchedulingIgnoredDuringExecution = []corev1.PreferredSchedulingTerm{{Weight: 10, Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"target-a"}}}}}}
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			snap, source := movedSource(t, template, live)
+			if _, err := ExecutionSourcePods(snap, source, captureTime, time.Minute); err == nil {
+				t.Fatal("a TPU slice move must reject node affinity that no move renders")
+			}
+			if _, err := BuildExecutionRequest(snap, source, testProfiles(false), "execution", nil, captureTime, time.Minute); err == nil {
+				t.Fatal("a simulated move must reject node affinity that no move renders")
+			}
+		})
+	}
+}

@@ -2267,7 +2267,13 @@ Late acknowledgement/completion remains observable across leader changes.
 
 The admission guard and simulation are checked again before submission. The
 request hard-excludes only `from_node`; hints are preferred hostname affinity
-with weight 50. A complete gang is simulated while all sources remain occupied.
+with weight 50. A source Pod that an earlier move created still carries that
+move's one-node hostname or node-name exclusions and its weight-50 hostname
+preference. Preflight sets aside only rules of those exact shapes that the
+stable runner template lacks, refuses any other difference from the template
+(`SourceUnsupported`), and models the replacement from the template, which is
+what the consumer renders. A complete gang is simulated while all sources
+remain occupied.
 Neither hints nor predictions reserve capacity. API v1 does not carry expected
 source incarnation/UID, so preflight cannot guarantee identity through later
 consumer acceptance. These residual races remain explicit limits of this API.
