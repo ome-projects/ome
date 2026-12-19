@@ -133,10 +133,10 @@ func executionNodeAffinity(spec corev1.PodSpec) *corev1.NodeAffinity {
 
 // useRunnerNodeAffinity gives a replacement its runner template's node
 // affinity, as the consumer renders it, in place of the cloned source Pod's,
-// which may hold an earlier move's rules. The source's one-node hostname
-// exclusions that the template lacks stay: the consumer's surge keeps a
-// source's recorded relocations, which take that shape, and an earlier move's
-// own exclusion only keeps the replacement off a node it already left.
+// which may hold an earlier move's rules. The consumer's surge keeps a
+// source's recorded relocations, which it renders as one-node hostname
+// exclusions alone, so those the template lacks stay. A move renders its
+// exclusion as a hostname and node-name pair, which goes.
 func useRunnerNodeAffinity(pod *corev1.Pod, state *sourceState) error {
 	for _, runner := range state.ir.Spec.Runners {
 		if string(runner.Name) != pod.Labels[labelRunner] {
@@ -166,7 +166,8 @@ func useRunnerNodeAffinity(pod *corev1.Pod, state *sourceState) error {
 }
 
 // recordedExclusions returns the source's one-node hostname exclusions that
-// the template term in the same position lacks, each once.
+// the template term in the same position lacks and that have no node-name
+// twin in their term, each once.
 func recordedExclusions(live, template *corev1.NodeAffinity) []corev1.NodeSelectorRequirement {
 	if live == nil || live.RequiredDuringSchedulingIgnoredDuringExecution == nil {
 		return nil
@@ -182,7 +183,11 @@ func recordedExclusions(live, template *corev1.NodeAffinity) []corev1.NodeSelect
 			templateRequirements = templateTerms[i].MatchExpressions
 		}
 		for _, requirement := range term.MatchExpressions {
-			if isMoveExclusion(requirement, corev1.LabelHostname) && !containsRequirement(templateRequirements, requirement) && !containsRequirement(out, requirement) {
+			if !isMoveExclusion(requirement, corev1.LabelHostname) || containsRequirement(templateRequirements, requirement) || containsRequirement(out, requirement) {
+				continue
+			}
+			twin := corev1.NodeSelectorRequirement{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpNotIn, Values: requirement.Values}
+			if !containsRequirement(term.MatchFields, twin) {
 				out = append(out, requirement)
 			}
 		}
@@ -232,7 +237,11 @@ func withoutMoveRules(live, template *corev1.NodeAffinity) *corev1.NodeAffinity 
 			}
 		case len(templateTerms) == len(required.NodeSelectorTerms):
 			for i := range required.NodeSelectorTerms {
-				required.NodeSelectorTerms[i] = withoutMoveExclusions(required.NodeSelectorTerms[i], templateTerms[i])
+				// The consumer adds nothing to an empty term, so any rule
+				// there is a difference no move renders.
+				if !emptyTerm(templateTerms[i]) {
+					required.NodeSelectorTerms[i] = withoutMoveExclusions(required.NodeSelectorTerms[i], templateTerms[i])
+				}
 			}
 		}
 	}

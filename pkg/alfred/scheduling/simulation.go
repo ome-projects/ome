@@ -385,6 +385,11 @@ func hasMigrationExclusion(pod *corev1.Pod, from string) bool {
 		return false
 	}
 	for _, term := range required.NodeSelectorTerms {
+		// An empty term matches no nodes, so it cannot place a replacement on
+		// from, and the consumer adds nothing to it.
+		if len(term.MatchExpressions) == 0 && len(term.MatchFields) == 0 {
+			continue
+		}
 		found := false
 		for _, requirement := range term.MatchExpressions {
 			if requirement.Key == corev1.LabelHostname && requirement.Operator == corev1.NodeSelectorOpNotIn {

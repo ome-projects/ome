@@ -2272,10 +2272,12 @@ move's one-node hostname or node-name exclusions and its weight-50 hostname
 preference. Preflight sets aside only rules of those exact shapes that the
 stable runner template lacks, refuses any other difference from the template
 (`SourceUnsupported`). It models the replacement from the template, as the
-consumer renders it, and keeps the source's one-node hostname exclusions that
-the template lacks in every required term that matches nodes: the consumer's
-surge keeps a source's recorded relocations, which take that shape. A complete
-gang is simulated while all sources remain occupied.
+consumer renders it. The consumer's surge keeps a source's recorded
+relocations, which it renders as one-node hostname exclusions alone, so the
+replacement keeps those the template lacks, in every required term that
+matches nodes; a move's own hostname and node-name pair goes. A required term
+that matches no nodes needs no exclusion of the source node. A complete gang
+is simulated while all sources remain occupied.
 Neither hints nor predictions reserve capacity. API v1 does not carry expected
 source incarnation/UID, so preflight cannot guarantee identity through later
 consumer acceptance. These residual races remain explicit limits of this API.

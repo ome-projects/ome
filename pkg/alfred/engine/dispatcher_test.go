@@ -276,14 +276,14 @@ func TestDispatcherSubmitsRealDefragmentationCandidate(t *testing.T) {
 }
 
 // TestDispatcherMovesSourceAnEarlierMoveCreated checks that a source Pod
-// carrying only an earlier move's rules (a one-node hostname exclusion and the
-// weight-50 hostname preference) is simulated and dispatched, while a source
+// carrying only an earlier move's rules (a one-node hostname and node-name
+// exclusion pair and the weight-50 hostname preference) is simulated and dispatched, while a source
 // Pod with any other node affinity the template lacks is still withheld
-// before the worker. The simulated replacement keeps the hostname exclusion,
-// which a recorded relocation also takes and the consumer's surge keeps, and
-// drops the old preference.
+// before the worker. The simulated replacement drops the old move's rules,
+// as the consumer does.
 func TestDispatcherMovesSourceAnEarlierMoveCreated(t *testing.T) {
 	earlierMove := corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"earlier-source"}}
+	earlierMoveName := corev1.NodeSelectorRequirement{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"earlier-source"}}
 	pinned := corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"target"}}
 	for _, member := range []string{"source-pod", "source-worker"} {
 		for name, required := range map[string][]corev1.NodeSelectorRequirement{
@@ -311,7 +311,7 @@ func TestDispatcherMovesSourceAnEarlierMoveCreated(t *testing.T) {
 						rules = []corev1.NodeSelectorRequirement{earlierMove}
 					}
 					pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{
-						RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: rules}}},
+						RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: rules, MatchFields: []corev1.NodeSelectorRequirement{earlierMoveName}}}},
 						PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{Weight: 50, Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
 							Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"source", "earlier-alternate"},
 						}}}}},
@@ -344,8 +344,8 @@ func TestDispatcherMovesSourceAnEarlierMoveCreated(t *testing.T) {
 				}
 				for _, replacement := range simulated.ReplacementPods {
 					for _, term := range replacement.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
-						if !slices.ContainsFunc(term.MatchExpressions, func(r corev1.NodeSelectorRequirement) bool { return reflect.DeepEqual(r, earlierMove) }) {
-							t.Fatalf("replacement dropped the source's hostname exclusion: %+v", term)
+						if slices.ContainsFunc(term.MatchExpressions, func(r corev1.NodeSelectorRequirement) bool { return reflect.DeepEqual(r, earlierMove) }) || len(term.MatchFields) != 0 {
+							t.Fatalf("replacement kept the earlier move's exclusion: %+v", term)
 						}
 					}
 					for _, preferred := range replacement.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution {
