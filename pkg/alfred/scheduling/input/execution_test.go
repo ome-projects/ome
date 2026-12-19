@@ -237,6 +237,31 @@ func TestExecutionReplacementKeepsRecordedRelocations(t *testing.T) {
 	}
 }
 
+// TestExecutionReplacementKeepsRelocationWithTemplateNameRule checks that a
+// template's own node-name exclusion is not mistaken for a move's twin: a
+// recorded relocation of the same node stays on the replacement.
+func TestExecutionReplacementKeepsRelocationWithTemplateNameRule(t *testing.T) {
+	name := corev1.NodeSelectorRequirement{Key: "metadata.name", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"avoided"}}
+	hostname := corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"avoided"}}
+	template := &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+		MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}},
+		MatchFields:      []corev1.NodeSelectorRequirement{name},
+	}}}}
+	live := template.DeepCopy()
+	live.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions = append(live.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions, hostname)
+	snap, source := movedSource(t, template, live)
+	r, err := BuildExecutionRequest(snap, source, testProfiles(false), "execution", nil, captureTime, time.Minute)
+	if err != nil {
+		t.Fatalf("a source with a recorded relocation must move: %v", err)
+	}
+	for _, pod := range r.ReplacementPods {
+		term := pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0]
+		if !containsRequirement(term.MatchExpressions, hostname) || !containsRequirement(term.MatchFields, name) {
+			t.Fatalf("replacement must keep the relocation and the template's own rule: %+v", term)
+		}
+	}
+}
+
 // TestExecutionOverlayLeavesEmptyTermsEmpty checks that the overlay, like
 // OME's render, adds nothing to a required term that matches no nodes: an
 // exclusion there would open the term to every other node.
