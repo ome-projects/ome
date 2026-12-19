@@ -184,16 +184,70 @@ func TestExecutionAcceptsSourceCreatedByEarlierMove(t *testing.T) {
 			if err != nil {
 				t.Fatalf("a simulated move must accept a Pod an earlier move created: %v", err)
 			}
-			want := moveRules(template, "source-a", []string{"target-a"})
+			// The old hostname exclusion stays: OME's surge keeps a source's
+			// recorded relocations, which take the same shape.
+			want := moveRules(moveRules(template, "old-node", nil), "source-a", []string{"target-a"})
 			for i := range want.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
 				want.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[i].MatchFields = nil
 			}
 			for _, pod := range r.ReplacementPods {
 				if got := pod.Spec.Affinity.NodeAffinity; !reflect.DeepEqual(got, want) {
-					t.Fatalf("replacement must carry the template and this move's rules only:\n got %+v\nwant %+v", got, want)
+					t.Fatalf("replacement must carry the template, the old hostname exclusion and this move's rules only:\n got %+v\nwant %+v", got, want)
 				}
 			}
 		})
+	}
+}
+
+// TestExecutionReplacementKeepsRecordedRelocations checks that a source's
+// one-node hostname exclusions that its template lacks, such as an automatic
+// recovery's record of a node it left, stay on the modeled replacement, in
+// every term that matches nodes. OME's surge keeps them, so a simulation
+// without them could place the replacement where the consumer cannot.
+func TestExecutionReplacementKeepsRecordedRelocations(t *testing.T) {
+	zone := func(values ...string) corev1.NodeSelectorTerm {
+		return corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: values}}}
+	}
+	exclude := func(node string) corev1.NodeSelectorRequirement {
+		return corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{node}}
+	}
+	template := &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{zone("a"), {}, zone("b")}}}
+	live := template.DeepCopy()
+	for _, i := range []int{0, 2} {
+		term := &live.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[i]
+		term.MatchExpressions = append(term.MatchExpressions, exclude("recovered-from"))
+	}
+	snap, source := movedSource(t, template, live)
+	r, err := BuildExecutionRequest(snap, source, testProfiles(false), "execution", nil, captureTime, time.Minute)
+	if err != nil {
+		t.Fatalf("a source with a recorded relocation must move: %v", err)
+	}
+	want := live.DeepCopy()
+	for _, i := range []int{0, 2} {
+		term := &want.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[i]
+		term.MatchExpressions = append(term.MatchExpressions, exclude("source-a"))
+	}
+	for _, pod := range r.ReplacementPods {
+		if got := pod.Spec.Affinity.NodeAffinity; !reflect.DeepEqual(got, want) {
+			t.Fatalf("replacement must keep the recorded relocation and leave the empty term empty:\n got %+v\nwant %+v", got, want)
+		}
+	}
+}
+
+// TestExecutionOverlayLeavesEmptyTermsEmpty checks that the overlay, like
+// OME's render, adds nothing to a required term that matches no nodes: an
+// exclusion there would open the term to every other node.
+func TestExecutionOverlayLeavesEmptyTermsEmpty(t *testing.T) {
+	pod := corev1.Pod{Spec: corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+			{},
+			{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}}},
+		}},
+	}}}}
+	applyExecutionOverlay(&pod, "source", nil)
+	terms := pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	if len(terms[0].MatchExpressions) != 0 || len(terms[0].MatchFields) != 0 || len(terms[1].MatchExpressions) != 2 {
+		t.Fatalf("overlay must exclude the node from matching terms only: %+v", terms)
 	}
 }
 
@@ -228,11 +282,17 @@ func TestExecutionRejectsSourceAffinityNoMoveRenders(t *testing.T) {
 		"extra term": edit(func(na *corev1.NodeAffinity) {
 			na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms = append(terms(na), corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpExists}}})
 		}),
+		// No move renders an empty term: it matches no nodes.
+		"empty term without template": {RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{}}}},
 		"other preference": edit(func(na *corev1.NodeAffinity) {
 			na.PreferredDuringSchedulingIgnoredDuringExecution = []corev1.PreferredSchedulingTerm{{Weight: 10, Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"target-a"}}}}}}
 		}),
 	} {
 		t.Run(name, func(t *testing.T) {
+			template := template
+			if name == "empty term without template" {
+				template = nil
+			}
 			snap, source := movedSource(t, template, live)
 			if _, err := ExecutionSourcePods(snap, source, captureTime, time.Minute); err == nil {
 				t.Fatal("a TPU slice move must reject node affinity that no move renders")

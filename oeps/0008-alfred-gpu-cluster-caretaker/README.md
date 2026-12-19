@@ -2271,9 +2271,11 @@ with weight 50. A source Pod that an earlier move created still carries that
 move's one-node hostname or node-name exclusions and its weight-50 hostname
 preference. Preflight sets aside only rules of those exact shapes that the
 stable runner template lacks, refuses any other difference from the template
-(`SourceUnsupported`), and models the replacement from the template, which is
-what the consumer renders. A complete gang is simulated while all sources
-remain occupied.
+(`SourceUnsupported`). It models the replacement from the template, as the
+consumer renders it, and keeps the source's one-node hostname exclusions that
+the template lacks in every required term that matches nodes: the consumer's
+surge keeps a source's recorded relocations, which take that shape. A complete
+gang is simulated while all sources remain occupied.
 Neither hints nor predictions reserve capacity. API v1 does not carry expected
 source incarnation/UID, so preflight cannot guarantee identity through later
 consumer acceptance. These residual races remain explicit limits of this API.

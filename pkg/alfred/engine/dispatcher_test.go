@@ -279,7 +279,9 @@ func TestDispatcherSubmitsRealDefragmentationCandidate(t *testing.T) {
 // carrying only an earlier move's rules (a one-node hostname exclusion and the
 // weight-50 hostname preference) is simulated and dispatched, while a source
 // Pod with any other node affinity the template lacks is still withheld
-// before the worker.
+// before the worker. The simulated replacement keeps the hostname exclusion,
+// which a recorded relocation also takes and the consumer's surge keeps, and
+// drops the old preference.
 func TestDispatcherMovesSourceAnEarlierMoveCreated(t *testing.T) {
 	earlierMove := corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"earlier-source"}}
 	pinned := corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"target"}}
@@ -290,21 +292,33 @@ func TestDispatcherMovesSourceAnEarlierMoveCreated(t *testing.T) {
 		} {
 			t.Run(member+"/"+name, func(t *testing.T) {
 				d, cl, _, c, cfg, arbiter := dispatchFixture(t, member == "source-worker")
-				var pod corev1.Pod
-				if err := cl.Client.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: member}, &pod); err != nil {
-					t.Fatal(err)
+				// An earlier move renders its rules on every Pod of the
+				// Instance; the pinned rule is on the member alone.
+				pods := []string{member}
+				if member == "source-worker" {
+					pods = append(pods, "source-pod")
 				}
-				if pod.Spec.Affinity == nil {
-					pod.Spec.Affinity = &corev1.Affinity{}
-				}
-				pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{
-					RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: required}}},
-					PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{Weight: 50, Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
-						Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"source", "earlier-alternate"},
-					}}}}},
-				}
-				if err := cl.Client.Update(context.Background(), &pod); err != nil {
-					t.Fatal(err)
+				for _, podName := range pods {
+					var pod corev1.Pod
+					if err := cl.Client.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: podName}, &pod); err != nil {
+						t.Fatal(err)
+					}
+					if pod.Spec.Affinity == nil {
+						pod.Spec.Affinity = &corev1.Affinity{}
+					}
+					rules := required
+					if podName != member {
+						rules = []corev1.NodeSelectorRequirement{earlierMove}
+					}
+					pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{
+						RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: rules}}},
+						PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{Weight: 50, Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
+							Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"source", "earlier-alternate"},
+						}}}}},
+					}
+					if err := cl.Client.Update(context.Background(), &pod); err != nil {
+						t.Fatal(err)
+					}
 				}
 				observed, err := d.freshObservation(context.Background(), cfg)
 				if err != nil {
@@ -330,10 +344,8 @@ func TestDispatcherMovesSourceAnEarlierMoveCreated(t *testing.T) {
 				}
 				for _, replacement := range simulated.ReplacementPods {
 					for _, term := range replacement.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
-						for _, requirement := range term.MatchExpressions {
-							if reflect.DeepEqual(requirement, earlierMove) {
-								t.Fatalf("replacement kept the earlier move's exclusion: %+v", term)
-							}
+						if !slices.ContainsFunc(term.MatchExpressions, func(r corev1.NodeSelectorRequirement) bool { return reflect.DeepEqual(r, earlierMove) }) {
+							t.Fatalf("replacement dropped the source's hostname exclusion: %+v", term)
 						}
 					}
 					for _, preferred := range replacement.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution {

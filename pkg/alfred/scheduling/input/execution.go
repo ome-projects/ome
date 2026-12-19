@@ -133,14 +133,18 @@ func executionNodeAffinity(spec corev1.PodSpec) *corev1.NodeAffinity {
 
 // useRunnerNodeAffinity gives a replacement its runner template's node
 // affinity, as the consumer renders it, in place of the cloned source Pod's,
-// which may hold an earlier move's rules.
+// which may hold an earlier move's rules. The source's one-node hostname
+// exclusions that the template lacks stay: the consumer's surge keeps a
+// source's recorded relocations, which take that shape, and an earlier move's
+// own exclusion only keeps the replacement off a node it already left.
 func useRunnerNodeAffinity(pod *corev1.Pod, state *sourceState) error {
 	for _, runner := range state.ir.Spec.Runners {
 		if string(runner.Name) != pod.Labels[labelRunner] {
 			continue
 		}
 		template := executionNodeAffinity(runner.Template.Spec)
-		if template == nil {
+		recorded := recordedExclusions(executionNodeAffinity(pod.Spec), template)
+		if template == nil && len(recorded) == 0 {
 			if pod.Spec.Affinity != nil {
 				pod.Spec.Affinity.NodeAffinity = nil
 			}
@@ -150,9 +154,40 @@ func useRunnerNodeAffinity(pod *corev1.Pod, state *sourceState) error {
 			pod.Spec.Affinity = &corev1.Affinity{}
 		}
 		pod.Spec.Affinity.NodeAffinity = template.DeepCopy()
+		if pod.Spec.Affinity.NodeAffinity == nil {
+			pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{}
+		}
+		for _, exclusion := range recorded {
+			addRequiredExclusion(pod.Spec.Affinity.NodeAffinity, exclusion)
+		}
 		return nil
 	}
 	return fmt.Errorf("replacement runner template is missing")
+}
+
+// recordedExclusions returns the source's one-node hostname exclusions that
+// the template term in the same position lacks, each once.
+func recordedExclusions(live, template *corev1.NodeAffinity) []corev1.NodeSelectorRequirement {
+	if live == nil || live.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		return nil
+	}
+	var templateTerms []corev1.NodeSelectorTerm
+	if template != nil && template.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+		templateTerms = template.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	}
+	var out []corev1.NodeSelectorRequirement
+	for i, term := range live.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+		var templateRequirements []corev1.NodeSelectorRequirement
+		if i < len(templateTerms) {
+			templateRequirements = templateTerms[i].MatchExpressions
+		}
+		for _, requirement := range term.MatchExpressions {
+			if isMoveExclusion(requirement, corev1.LabelHostname) && !containsRequirement(templateRequirements, requirement) && !containsRequirement(out, requirement) {
+				out = append(out, requirement)
+			}
+		}
+	}
+	return out
 }
 
 // moveHintWeight is the weight of the hostname preference a move renders for
@@ -188,9 +223,11 @@ func withoutMoveRules(live, template *corev1.NodeAffinity) *corev1.NodeAffinity 
 		switch {
 		case len(templateTerms) == 0 && len(required.NodeSelectorTerms) == 1:
 			// A move onto a template with no required terms renders one term
-			// holding only its exclusions.
-			term := withoutMoveExclusions(required.NodeSelectorTerms[0], corev1.NodeSelectorTerm{})
-			if len(term.MatchExpressions) == 0 && len(term.MatchFields) == 0 {
+			// holding only its exclusions. A term that was empty already is
+			// not one: it matches no nodes.
+			live := required.NodeSelectorTerms[0]
+			term := withoutMoveExclusions(live, corev1.NodeSelectorTerm{})
+			if !emptyTerm(live) && emptyTerm(term) {
 				out.RequiredDuringSchedulingIgnoredDuringExecution = nil
 			}
 		case len(templateTerms) == len(required.NodeSelectorTerms):
@@ -224,6 +261,10 @@ func withoutMoveExclusions(term, template corev1.NodeSelectorTerm) corev1.NodeSe
 		MatchExpressions: keep(term.MatchExpressions, template.MatchExpressions, corev1.LabelHostname),
 		MatchFields:      keep(term.MatchFields, template.MatchFields, metav1.ObjectNameField),
 	}
+}
+
+func emptyTerm(term corev1.NodeSelectorTerm) bool {
+	return len(term.MatchExpressions) == 0 && len(term.MatchFields) == 0
 }
 
 func isMoveExclusion(requirement corev1.NodeSelectorRequirement, key string) bool {
@@ -273,23 +314,7 @@ func applyExecutionOverlay(pod *corev1.Pod, from string, hints []string) {
 		pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{}
 	}
 	na := pod.Spec.Affinity.NodeAffinity
-	exclude := corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{from}}
-	if na.RequiredDuringSchedulingIgnoredDuringExecution == nil {
-		na.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{exclude}}}}
-	} else {
-		for i := range na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
-			term := &na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[i]
-			found := false
-			for _, expression := range term.MatchExpressions {
-				if reflect.DeepEqual(expression, exclude) {
-					found = true
-				}
-			}
-			if !found {
-				term.MatchExpressions = append(term.MatchExpressions, exclude)
-			}
-		}
-	}
+	addRequiredExclusion(na, corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{from}})
 	if len(hints) == 0 {
 		return
 	}
@@ -300,4 +325,20 @@ func applyExecutionOverlay(pod *corev1.Pod, from string, hints []string) {
 		}
 	}
 	na.PreferredDuringSchedulingIgnoredDuringExecution = append(na.PreferredDuringSchedulingIgnoredDuringExecution, preference)
+}
+
+// addRequiredExclusion adds exclude to every required term that matches
+// nodes, once, as the consumer does; an empty term matches no nodes, and the
+// exclusion would open it.
+func addRequiredExclusion(na *corev1.NodeAffinity, exclude corev1.NodeSelectorRequirement) {
+	if na.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		na.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{exclude}}}}
+		return
+	}
+	for i := range na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+		term := &na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[i]
+		if !emptyTerm(*term) && !containsRequirement(term.MatchExpressions, exclude) {
+			term.MatchExpressions = append(term.MatchExpressions, exclude)
+		}
+	}
 }
