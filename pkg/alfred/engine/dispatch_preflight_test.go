@@ -147,3 +147,17 @@ func TestPreflightReplaysBothSeeTheHoldoffs(t *testing.T) {
 		t.Fatalf("a replay judged the move without the holdoffs: %+v patches=%d", got, cl.patches)
 	}
 }
+
+// TestPolicyReplaySnapshotRecordsItsConfig: the snapshots the dispatcher
+// replays policies on record the configuration they were observed under,
+// as the observation loop's do.
+func TestPolicyReplaySnapshotRecordsItsConfig(t *testing.T) {
+	d, _, _, _, cfg, _ := dispatchFixture(t, false)
+	snap, err := d.freshObservation(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Config != cfg {
+		t.Fatalf("replay snapshot records configuration %p, want the one it was observed under, %p", snap.Config, cfg)
+	}
+}

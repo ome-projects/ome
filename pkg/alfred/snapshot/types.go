@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 )
@@ -22,6 +23,10 @@ import (
 type ClusterSnapshot struct {
 	// Timestamp is when the snapshot was built.
 	Timestamp time.Time
+
+	// Config is the configuration the snapshot was observed under. A decision
+	// uses the snapshot only while that configuration is in force.
+	Config *config.Config
 
 	// Nodes indexes every node in the cluster by name, GPU-bearing or not
 	// (GPU-less nodes carry TotalGPUs == 0 and are ignored by scoring).

@@ -11,8 +11,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
@@ -22,10 +24,13 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/leaderelection"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -142,16 +147,26 @@ func main() {
 	}
 	ctx := ctrl.SetupSignalHandler()
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), manager.Options{
-		Scheme:                  scheme,
-		Metrics:                 metricsserver.Options{BindAddress: opts.metricsAddr},
-		HealthProbeBindAddress:  opts.probeAddr,
+	restConfig := ctrl.GetConfigOrDie()
+	store := config.NewStore()
+	leaderLock := &configLock{store: store}
+	election := leaderelection.Options{
 		LeaderElection:          opts.enableLeaderElection,
 		LeaderElectionID:        leaderElectionID,
 		LeaderElectionNamespace: opts.namespace,
-		LeaseDuration:           ptr(leaseDuration),
-		RenewDeadline:           ptr(renewDeadline),
-		RetryPeriod:             ptr(retryPeriod),
+		RenewDeadline:           renewDeadline,
+	}
+	mgr, err := ctrl.NewManager(restConfig, manager.Options{
+		Scheme:                              scheme,
+		Metrics:                             metricsserver.Options{BindAddress: opts.metricsAddr},
+		HealthProbeBindAddress:              opts.probeAddr,
+		LeaderElection:                      election.LeaderElection,
+		LeaderElectionID:                    election.LeaderElectionID,
+		LeaderElectionNamespace:             election.LeaderElectionNamespace,
+		LeaderElectionResourceLockInterface: leaderLock,
+		LeaseDuration:                       ptr(leaseDuration),
+		RenewDeadline:                       &election.RenewDeadline,
+		RetryPeriod:                         ptr(retryPeriod),
 		Cache: cache.Options{
 			ByObject: map[client.Object]cache.ByObject{
 				// Alfred reads ConfigMaps only in its own namespace
@@ -171,6 +186,18 @@ func main() {
 		setupLog.Error(err, "unable to create manager")
 		os.Exit(1)
 	}
+	if election.LeaderElection {
+		// The Lease's events go through the manager's recorder, which exists
+		// only once the manager does; the manager reads the lock only when
+		// it starts.
+		leaderLock.Interface, err = leaderelection.NewResourceLock(
+			rest.CopyConfig(restConfig), mgr, election,
+		)
+		if err != nil {
+			setupLog.Error(err, "unable to create the leader election lock")
+			os.Exit(1)
+		}
+	}
 
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &corev1.Pod{}, "spec.nodeName",
 		func(obj client.Object) []string {
@@ -185,7 +212,6 @@ func main() {
 	}
 
 	alfredMetrics := metrics.New(nil)
-	store := config.NewStore()
 
 	watcher := &config.Watcher{
 		Cache:     mgr.GetCache(),
@@ -285,7 +311,7 @@ func main() {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("config", configLoaded(store)); err != nil {
 		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}
@@ -307,6 +333,41 @@ func main() {
 	if err := mgr.Start(ctx); err != nil {
 		setupLog.Error(err, "problem running alfred")
 		os.Exit(1)
+	}
+}
+
+// configLock is the leader election lock of a replica that may lead only once
+// it has accepted a configuration. The elector reads the Lease through Get
+// before every attempt to take it, so a replica without a configuration never
+// contends; one that holds the Lease has a configuration, so renewing never
+// waits.
+type configLock struct {
+	resourcelock.Interface
+	store *config.Store
+}
+
+// Get waits until the store holds an accepted configuration, then reads the
+// Lease.
+func (l *configLock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, []byte, error) {
+	changed := l.store.Changed()
+	if !l.store.Loaded() {
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-changed:
+		}
+	}
+	return l.Interface.Get(ctx)
+}
+
+// configLoaded fails readiness until a configuration has been accepted, so a
+// rollout does not replace pods that hold one with pods that hold none.
+func configLoaded(store *config.Store) healthz.Checker {
+	return func(*http.Request) error {
+		if !store.Loaded() {
+			return errors.New("no configuration accepted yet")
+		}
+		return nil
 	}
 }
 
