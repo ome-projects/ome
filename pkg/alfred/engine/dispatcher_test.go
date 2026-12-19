@@ -1185,3 +1185,230 @@ func setCheckpoint(t *testing.T, cm *corev1.ConfigMap, cp breakerCheckpoint) {
 	}
 	cm.Annotations[dispatchBreakerAnnotation] = raw
 }
+
+func loadTestJournal(t *testing.T, cl client.Client) (*corev1.ConfigMap, *dispatchJournal) {
+	t.Helper()
+	cm, j, err := loadDispatchJournal(context.Background(), cl, "ome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cm, j
+}
+
+// unwrittenRequest leaves one journaled request whose submission stopped
+// before its write: the write that records the attempt fails, so no request
+// annotation is ever written for its UUID.
+func unwrittenRequest(t *testing.T, d *Dispatcher, cl *dispatchClient, snap *snapshot.ClusterSnapshot, c policy.Candidate, cfg *config.Config, a *Arbiter) dispatchEntry {
+	t.Helper()
+	cl.failJournalAt = cl.journalWrites + 2
+	d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+	_, j := loadTestJournal(t, cl.Client)
+	if len(j.Entries) != 1 || j.Entries[0].Phase != dispatchPrepared || j.Entries[0].LastAttempt != nil || cl.patches != 0 {
+		t.Fatalf("want one unwritten request: %+v patches=%d", j, cl.patches)
+	}
+	return j.Entries[0]
+}
+
+// A request whose submission stopped before its write was never written, so
+// the consumer can never acknowledge it. Past the acknowledgement timeout the
+// journal forgets it rather than holding the serial limit, and it counts as
+// no move: no failure backoff and no breaker outcome.
+func TestDispatcherForgetsARequestItNeverWrote(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stalled bool
+	}{
+		{name: "prepared"},
+		{name: "stalled by an earlier leader", stalled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+			first := unwrittenRequest(t, d, cl, snap, c, cfg, a)
+			if tc.stalled {
+				cm, j := loadTestJournal(t, cl.Client)
+				j.Entries[0].Phase, j.Entries[0].Reason = dispatchStalled, "AcknowledgementTimeout"
+				if err := saveDispatchJournal(context.Background(), cl.Client, cm, j); err != nil {
+					t.Fatal(err)
+				}
+			}
+			later := testNow.Add(3 * time.Minute)
+			d.Now = func() time.Time { return later }
+			snap.Timestamp = later
+			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+			got := decisionFor(t, decisions, "prod/a")
+			if got.DispatchStatus != "submitted" || got.RequestUUID == first.UUID || cl.patches != 1 {
+				t.Fatalf("unwritten request still holds the serial limit: %+v patches=%d", got, cl.patches)
+			}
+			_, j := loadTestJournal(t, cl.Client)
+			if len(j.Entries) != 1 || j.Entries[0].UUID == first.UUID || j.Entries[0].Phase != dispatchSubmitted {
+				t.Fatalf("unwritten request kept: %+v", j.Entries)
+			}
+			if j.BackoffUntil != nil || len(a.Ledger.outcomes) != 0 {
+				t.Fatalf("unwritten request counted as a move: backoff=%v outcomes=%v", j.BackoffUntil, a.Ledger.outcomes)
+			}
+		})
+	}
+}
+
+// An unwritten request whose InferenceService is gone is forgotten at once:
+// it can be neither retried nor answered.
+func TestDispatcherForgetsAnUnwrittenRequestWhoseWorkloadIsGone(t *testing.T) {
+	d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+	unwrittenRequest(t, d, cl, snap, c, cfg, a)
+	var owner v1beta1.InferenceService
+	if err := cl.Client.Get(context.Background(), c.Workload, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Client.Delete(context.Background(), &owner); err != nil {
+		t.Fatal(err)
+	}
+	d.Execute(context.Background(), snap, nil, cfg, a)
+	_, j := loadTestJournal(t, cl.Client)
+	if len(j.Entries) != 0 || j.BackoffUntil != nil || len(a.Ledger.outcomes) != 0 || cl.patches != 0 {
+		t.Fatalf("unwritten request of a deleted workload kept or counted: %+v outcomes=%v patches=%d", j, a.Ledger.outcomes, cl.patches)
+	}
+}
+
+// Before its acknowledgement timeout an unwritten request is still retried
+// under its own UUID after a fresh preflight.
+func TestDispatcherRetriesAnUnwrittenRequestBeforeItsTimeout(t *testing.T) {
+	d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+	first := unwrittenRequest(t, d, cl, snap, c, cfg, a)
+	_, decisions := d.Execute(context.Background(), snap, nil, cfg, a)
+	if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" || got.RequestUUID != first.UUID || cl.patches != 1 {
+		t.Fatalf("unwritten request not retried under its UUID: %+v patches=%d", got, cl.patches)
+	}
+}
+
+// acknowledgedRequest submits the fixture's move and has the consumer accept
+// it.
+func acknowledgedRequest(t *testing.T, d *Dispatcher, cl *dispatchClient, snap *snapshot.ClusterSnapshot, c policy.Candidate, cfg *config.Config, a *Arbiter) dispatchEntry {
+	t.Helper()
+	d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+	_, j := loadTestJournal(t, cl.Client)
+	if len(j.Entries) != 1 || cl.patches != 1 {
+		t.Fatalf("missing submitted request: %+v patches=%d", j, cl.patches)
+	}
+	var ir v1beta1.InferenceReplica
+	if err := cl.Client.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
+		t.Fatal(err)
+	}
+	ir.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: j.Entries[0].UUID, Trigger: v1beta1.MigrationTriggerManual, SourceInstance: 0, FromNode: "source", Phase: v1beta1.MigrationPhaseAccepted, StartedAt: metav1.NewTime(testNow), Deadline: metav1.NewTime(testNow.Add(time.Hour))}}
+	if err := cl.Client.Update(context.Background(), &ir); err != nil {
+		t.Fatal(err)
+	}
+	d.Execute(context.Background(), snap, nil, cfg, a)
+	_, j = loadTestJournal(t, cl.Client)
+	if j.Entries[0].Phase != dispatchAcknowledged {
+		t.Fatalf("request not acknowledged: %+v", j.Entries[0])
+	}
+	return j.Entries[0]
+}
+
+// The InferenceService of an accepted request was deleted, or deleted and
+// recreated under its name. Its request annotation went with it, and its
+// InferenceReplica belongs to the deleted object, so the request can never
+// finish. It resolves as failed, but no move failed: there is no failure
+// backoff, breaker outcome or holdoff.
+func TestDispatcherResolvesARequestWhoseWorkloadIsGone(t *testing.T) {
+	for _, recreate := range []bool{false, true} {
+		t.Run(map[bool]string{false: "deleted", true: "recreated"}[recreate], func(t *testing.T) {
+			d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+			id := acknowledgedRequest(t, d, cl, snap, c, cfg, a).UUID
+			var owner v1beta1.InferenceService
+			if err := cl.Client.Get(context.Background(), c.Workload, &owner); err != nil {
+				t.Fatal(err)
+			}
+			if err := cl.Client.Delete(context.Background(), &owner); err != nil {
+				t.Fatal(err)
+			}
+			if recreate {
+				owner.ResourceVersion, owner.UID = "", "recreated-uid"
+				if err := cl.Client.Create(context.Background(), &owner); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d.Now = func() time.Time { return testNow.Add(10 * time.Minute) }
+			_, decisions := d.Execute(context.Background(), snap, nil, cfg, a)
+			if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "failed" || got.RequestUUID != id || got.DispatchReason != "OwnerDeleted" {
+				t.Fatalf("request for a deleted workload not resolved: %+v", got)
+			}
+			_, j := loadTestJournal(t, cl.Client)
+			if len(j.Entries) != 1 || !j.Entries[0].terminal() || j.Entries[0].Reason != "OwnerDeleted" {
+				t.Fatalf("request not terminal: %+v", j.Entries)
+			}
+			if j.BackoffUntil != nil || len(a.Ledger.outcomes) != 0 {
+				t.Fatalf("deleted workload counted as a failed move: backoff=%v outcomes=%v", j.BackoffUntil, a.Ledger.outcomes)
+			}
+		})
+	}
+}
+
+func TestDispatcherDoesNotHoldOffAMoveWhoseWorkloadIsGone(t *testing.T) {
+	gone := journalMove(t, "prod/a", "source", policy.ReasonTPUFragmentation, false, testNow.Add(-10*time.Minute))
+	gone.Reason = "OwnerDeleted"
+	if held := journalFailedMoves(&dispatchJournal{Version: "v1", Entries: []dispatchEntry{gone}}); len(held) != 0 {
+		t.Fatalf("move of a deleted workload held off: %v", held)
+	}
+}
+
+type ownerErrorReader struct{ client.Reader }
+
+func (r ownerErrorReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*v1beta1.InferenceService); ok {
+		return errors.New("apiserver unavailable")
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// A written request may still be acted on while its annotation stands, while
+// its InferenceReplica is replaced under a live InferenceService, or while
+// the InferenceService cannot be read. It stalls but stays unresolved, and
+// no other request is submitted.
+func TestDispatcherKeepsWaitingOnARequestItMayHaveWritten(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		setup        func(t *testing.T, d *Dispatcher, cl *dispatchClient)
+	}{
+		{name: "annotation unanswered", reason: "AcknowledgementTimeout"},
+		{name: "replica replaced", reason: "ReplicaUnavailable", setup: func(t *testing.T, _ *Dispatcher, cl *dispatchClient) {
+			var ir v1beta1.InferenceReplica
+			if err := cl.Client.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
+				t.Fatal(err)
+			}
+			if err := cl.Client.Delete(context.Background(), &ir); err != nil {
+				t.Fatal(err)
+			}
+			ir.ResourceVersion, ir.UID = "", "replacement-ir-uid"
+			if err := cl.Client.Create(context.Background(), &ir); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "owner unreadable", reason: "OwnerUnavailable", setup: func(_ *testing.T, d *Dispatcher, cl *dispatchClient) {
+			d.Reader = ownerErrorReader{Reader: cl.Client}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+			d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+			_, j := loadTestJournal(t, cl.Client)
+			if len(j.Entries) != 1 || j.Entries[0].Phase != dispatchSubmitted {
+				t.Fatalf("missing submitted request: %+v", j)
+			}
+			id := j.Entries[0].UUID
+			if tc.setup != nil {
+				tc.setup(t, d, cl)
+			}
+			later := testNow.Add(3 * time.Minute)
+			d.Now = func() time.Time { return later }
+			snap.Timestamp = later
+			for range 2 {
+				d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+			}
+			_, j = loadTestJournal(t, cl.Client)
+			if len(j.Entries) != 1 || j.Entries[0].UUID != id || j.Entries[0].Phase != dispatchStalled || j.Entries[0].Reason != tc.reason || cl.patches != 1 {
+				t.Fatalf("written request released: %+v patches=%d", j.Entries, cl.patches)
+			}
+		})
+	}
+}

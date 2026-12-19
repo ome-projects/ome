@@ -2262,6 +2262,15 @@ are deduplicated for rolling-hour budgets. A missing acknowledgement after two
 minutes becomes `stalled` and applies five-minute failure backoff, but remains
 unresolved: a timeout does not cancel a request. Matching current IR identity
 and UUID terminal status resolves it; annotation disappearance never does.
+Two requests resolve without a terminal status, because no consumer can ever
+answer them. A request with no recorded attempt was never written: after the
+acknowledgement timeout, or at once if its InferenceService is gone, the
+journal drops it. A written request whose InferenceService is gone (not found,
+or recreated with another UID) resolves as `failed` with reason
+`OwnerDeleted`, since its annotation and InferenceReplica went with that
+object. Neither is a move outcome: no failure backoff, breaker outcome or
+holdoff. A request whose InferenceService cannot be read, or whose
+InferenceReplica was replaced, keeps waiting.
 Uncertain retries preserve the same UUID/payload and repeat fresh preflight.
 Late acknowledgement/completion remains observable across leader changes.
 
@@ -2761,8 +2770,10 @@ New unit coverage for the engine refactor:
 13. **Explicit execution opt-in fails closed.** Valid CRD/current status alone
     never enables execution. Require startup v1 compatibility opt-in, hot
     execute mode, leader election, a matching worker and a verified guard.
-    Verify missing acknowledgement stalls the durable UUID rather than releasing
-    it or generating another request.
+    Verify missing acknowledgement of a written request stalls the durable UUID
+    rather than releasing it or generating another request, and that a request
+    never written, or one whose InferenceService is gone, does not hold the
+    serial limit.
 14. **Scheduler selection and mandatory-worker gate.** Verify omitted
     `schedulerName` selects only an explicitly configured `default-scheduler`
     profile; `ome-scheduler` and custom names select only their exact mappings;

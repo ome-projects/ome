@@ -218,7 +218,7 @@ func failedDefragmentationMoves(j *dispatchJournal) map[workloadObject]dispatchE
 			}
 			continue
 		}
-		if req, err := requestForEntry(e); e.Phase != dispatchFailed || err != nil || !defragmentationCause(req.Reason) {
+		if req, err := requestForEntry(e); e.Phase != dispatchFailed || !moveOutcome(e) || err != nil || !defragmentationCause(req.Reason) {
 			continue
 		}
 		if prev, seen := failed[object]; !seen || !e.CompletedAt.Before(*prev.CompletedAt) {
