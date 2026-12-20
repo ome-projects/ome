@@ -14,7 +14,7 @@ func TestConfiguredPoliciesReportHealthyMaintenanceNode(t *testing.T) {
 		"patching": {Name: "patching", UID: "node-uid", Health: snapshot.NodeHealthObservation{State: snapshot.NodeHealthClear},
 			Maintenance: snapshot.NodeMaintenanceObservation{Requested: true, Triggers: []string{"patching"}}},
 	}}
-	for _, p := range decisionPolicies() {
+	for _, p := range decisionPolicies(nil) {
 		for _, candidate := range p.Evaluate(snap, config.NewStore().Get()) {
 			if marker := candidate.Remediation; marker != nil && marker.Node == "patching" && marker.Maintenance.Requested && marker.ObservedAt.Equal(now) {
 				return

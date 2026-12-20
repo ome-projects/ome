@@ -178,9 +178,14 @@ func TestChartMigrationOptIn(t *testing.T) {
 			t.Fatal("default chart enabled migration artifacts")
 		}
 	}
-	out, err := exec.Command("helm", "template", "alfred", "../../../charts/ome-alfred", "--set", "migration.apiVersion=v2", "--set", "simulation.configMapName=worker").CombinedOutput()
+	out, err := exec.Command("helm", "template", "alfred", "../../../charts/ome-alfred", "--set", "migration.apiVersion=v3", "--set", "simulation.configMapName=worker").CombinedOutput()
 	if err == nil {
 		t.Fatalf("invalid opt-in accepted: %s", out)
+	}
+	for _, o := range rendered(t, "helm", "template", "alfred", "../../../charts/ome-alfred", "--set", "migration.apiVersion=v2") {
+		if raw, _ := json.Marshal(o.Object); o.GetKind() == "Deployment" && !strings.Contains(string(raw), "--migration-api-version=v2") {
+			t.Fatalf("opt-in to migration API v2 did not pass it to Alfred: %s", raw)
+		}
 	}
 
 	// Without a simulation worker, dispatch is enabled for TPU slice moves only:

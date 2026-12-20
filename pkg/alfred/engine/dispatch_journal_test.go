@@ -123,8 +123,10 @@ func TestLoadDispatchJournalAcceptsValidAndEmptyStates(t *testing.T) {
 			if gotCM.Data["unrelated"] != "preserved" {
 				t.Fatal("load discarded an unrelated ConfigMap key")
 			}
-			if !reflect.DeepEqual(gotJournal, tt.journal) {
-				t.Fatalf("journal mismatch\ngot:  %#v\nwant: %#v", gotJournal, tt.journal)
+			want := *tt.journal
+			want.records = newDispatchRecords()
+			if !reflect.DeepEqual(gotJournal, &want) {
+				t.Fatalf("journal mismatch\ngot:  %#v\nwant: %#v", gotJournal, &want)
 			}
 		})
 	}
@@ -269,6 +271,7 @@ func TestLoadDispatchJournalRejectsInvalidEntryFields(t *testing.T) {
 		{name: "unknown phase", mutate: func(j *dispatchJournal) { j.Entries[0].Phase = "cancelled" }},
 		{name: "completed missing completion time", mutate: func(j *dispatchJournal) { j.Entries[0].Phase = dispatchCompleted }},
 		{name: "failed missing completion time", mutate: func(j *dispatchJournal) { j.Entries[0].Phase = dispatchFailed }},
+		{name: "abandoned, which only reports carry", mutate: func(j *dispatchJournal) { j.Entries[0].Phase = dispatchAbandoned }},
 		{name: "completion predates creation", mutate: func(j *dispatchJournal) {
 			j.Entries[0].Phase = dispatchCompleted
 			j.Entries[0].CompletedAt = &before
@@ -322,6 +325,7 @@ func TestDispatchEntryTerminalRequiresResolvedPhaseAndValidCompletion(t *testing
 		{name: "completed", phase: dispatchCompleted, completed: &equal, want: true},
 		{name: "failed", phase: dispatchFailed, completed: &after, want: true},
 		{name: "completed without timestamp", phase: dispatchCompleted},
+		{name: "abandoned, which only reports carry", phase: dispatchAbandoned, completed: &after},
 		{name: "failed before creation", phase: dispatchFailed, completed: &before},
 		{name: "stalled remains unresolved", phase: dispatchStalled, completed: &after},
 		{name: "acknowledged remains unresolved", phase: dispatchAcknowledged},

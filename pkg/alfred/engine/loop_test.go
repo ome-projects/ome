@@ -12,7 +12,10 @@ import (
 	"github.com/go-logr/logr/funcr"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,8 +23,10 @@ import (
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
+	"sigs.k8s.io/ome/pkg/alfred/policy/domaindefrag"
 	"sigs.k8s.io/ome/pkg/alfred/policy/tpudefrag"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
+	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 )
 
@@ -376,6 +381,72 @@ func TestStartEarlyTickDoesNotResetRegularCadence(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Start returned error on shutdown: %v", err)
+	}
+}
+
+// TestStartSpacesEarlyPasses checks that an early signal less than
+// earlyPassInterval after the start of the last early pass waits until then,
+// and that a signal arriving while it waits adds no pass.
+func TestStartSpacesEarlyPasses(t *testing.T) {
+	p := &stubPolicy{}
+	loop, _, early := newTestLoop(t, scenario().Build(), p)
+	source := loop.Snapshots.(*stubSource)
+	fakeClock, created, _ := startWithNotifyingClock(t, loop)
+
+	waitForPolicyCalls(t, p, 1)
+	receiveDuration(t, created, "regular timer creation")
+	early <- struct{}{}
+	waitForPolicyCalls(t, p, 2)
+	fakeClock.Step(10 * time.Second)
+	early <- struct{}{}
+	if got := receiveDuration(t, created, "early signal hold"); got != earlyPassInterval-10*time.Second {
+		t.Fatalf("early signal held for %v, want the %v left of the interval", got, earlyPassInterval-10*time.Second)
+	}
+	early <- struct{}{}
+	fakeClock.Step(earlyPassInterval - 10*time.Second - time.Nanosecond)
+	if got := atomic.LoadInt64(&p.calls); got != 2 {
+		t.Fatalf("policy calls = %d, want no pass before the interval passed", got)
+	}
+	fakeClock.Step(time.Nanosecond)
+	waitForPolicyCalls(t, p, 3)
+	if got := source.refreshed.Load(); got != 2 || len(early) != 0 {
+		t.Fatalf("refreshes = %d, pending signals = %d: want one fresh pass for both held signals", got, len(early))
+	}
+}
+
+// TestStartFoldsAHeldEarlySignalIntoTheRegularPass checks that a regular
+// deadline reached while an early signal waits runs one fresh pass for both.
+func TestStartFoldsAHeldEarlySignalIntoTheRegularPass(t *testing.T) {
+	p := &stubPolicy{}
+	loop, _, early := newTestLoop(t, scenario().Build(), p)
+	if _, err := loop.Store.Update([]byte("schemaVersion: 1\ndecisionLoopInterval: 20s")); err != nil {
+		t.Fatal(err)
+	}
+	source := loop.Snapshots.(*stubSource)
+	fakeClock, created, resets := startWithNotifyingClock(t, loop)
+
+	waitForPolicyCalls(t, p, 1)
+	receiveDuration(t, created, "regular timer creation")
+	early <- struct{}{}
+	waitForPolicyCalls(t, p, 2)
+	fakeClock.Step(5 * time.Second)
+	early <- struct{}{}
+	receiveDuration(t, created, "early signal hold")
+	fakeClock.Step(15 * time.Second)
+	receiveDuration(t, resets, "regular deadline reset")
+	if calls, refreshes := atomic.LoadInt64(&p.calls), source.refreshed.Load(); calls != 3 || refreshes != 2 {
+		t.Fatalf("calls %d, refreshes %d at the regular deadline: want one fresh pass for it and the held signal", calls, refreshes)
+	}
+	// The next signal waits for the interval since the last early pass.
+	fakeClock.Step(5 * time.Second)
+	early <- struct{}{}
+	if got := receiveDuration(t, created, "next early signal hold"); got != 5*time.Second {
+		t.Fatalf("next early signal held for %v, want 5s", got)
+	}
+	fakeClock.Step(5 * time.Second)
+	waitForPolicyCalls(t, p, 4)
+	if got := source.refreshed.Load(); got != 3 {
+		t.Fatalf("refreshes = %d, want the held pass fresh", got)
 	}
 }
 
@@ -906,7 +977,139 @@ func TestRunOnceOpensNoDrainWithoutTheHoldoffs(t *testing.T) {
 		t.Fatalf("holdoffs = %v known = %v after a read", holdoffs, known)
 	}
 	failing = true
-	if known, err := loop.Dispatcher.(*Dispatcher).RefreshHoldoffs(context.Background(), loop.Arbiter.Ledger); !known || err == nil {
+	if known, err := loop.Dispatcher.(*Dispatcher).LoadLedger(context.Background(), loop.Arbiter.Ledger); !known || err == nil {
 		t.Fatalf("known = %v err = %v: an unreadable journal must keep the holdoffs read and report the error", known, err)
+	}
+}
+
+// domainMoveLoop returns a decision loop with the real dispatcher, over a
+// cluster where one move helps. Zone source-zone has the nodes source and
+// source-2. The one-pod Instance prod/a holds source, so the zone has no room
+// for a gang of 2. Zone target-zone has a free node.
+func domainMoveLoop(t *testing.T, mode string, p policy.Policy) (*DecisionLoop, *Reporter, *dispatchClient) {
+	t.Helper()
+	ctx := context.Background()
+	d, cl, _, _, _, arbiter := dispatchFixture(t, false)
+	var ir v1beta1.InferenceReplica
+	if err := cl.Client.Get(ctx, types.NamespacedName{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
+		t.Fatal(err)
+	}
+	ir.Status.InstanceStatuses[0].TargetRevision = ""
+	ir.Status.Replicas, ir.Status.ReadyReplicas, ir.Status.ServingReplicas = 1, 1, 1
+	ir.Status.AvailableReplicas, ir.Status.UpdatedReplicas, ir.Status.UpdatedReadyReplicas = 1, 1, 1
+	if err := cl.Client.Update(ctx, &ir); err != nil {
+		t.Fatal(err)
+	}
+	gpus := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8"), corev1.ResourcePods: resource.MustParse("100")}
+	if err := cl.Client.Create(ctx, &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "source-2", UID: "source-2", Labels: map[string]string{
+			"kubernetes.io/hostname": "source-2", "topology.kubernetes.io/zone": "source-zone"}},
+		Status: corev1.NodeStatus{Capacity: gpus, Allocatable: gpus,
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	addBeneficiaryGang(t, cl.Client, "waiting", "gang")
+	loop, reporter, _ := newTestLoop(t, nil, p)
+	if _, err := loop.Store.Update([]byte(schedulingProfilesYAML + "mode: " + mode + `
+policies:
+  domainDefragmentation:
+    enabled: true
+    topologyKey: topology.kubernetes.io/zone
+    gangSizes: [2]
+`)); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := d.freshObservation(ctx, loop.Store.Get())
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop.Snapshots = &stubSource{snap: observed}
+	loop.Arbiter = arbiter
+	d.Policies, d.Store = []policy.Policy{p}, loop.Store
+	loop.Dispatcher = d
+	return loop, reporter, cl
+}
+
+func TestRunOnceReportsADomainMoveAndRequestsNothing(t *testing.T) {
+	for _, mode := range []string{config.ModeRecommendOnly, config.ModeExecute} {
+		t.Run(mode, func(t *testing.T) {
+			loop, reporter, cl := domainMoveLoop(t, mode, &domaindefrag.Policy{})
+			now := testNow
+			loop.Now = func() time.Time { return now }
+			loop.RunOnce(context.Background())
+
+			doc := readCycleRecord(t, reporter.Client)
+			if !doc.Timestamp.Equal(now) {
+				t.Fatalf("first pass timestamp = %v, want %v", doc.Timestamp, now)
+			}
+			if len(doc.Recommendations) != 1 {
+				t.Fatalf("first pass recommendations = %+v, want 1", doc.Recommendations)
+			}
+			first := doc.Recommendations[0]
+			if first.Outcome != OutcomeAdvisory || first.AdvisoryReason != policy.AdvisoryDomainMovePlanned {
+				t.Fatalf("recommendation = %+v, want the planned move reported as an advisory", first)
+			}
+			if cl.patches != 0 || cl.journalWrites != 0 {
+				t.Fatalf("%d InferenceService patches and %d journal writes, want none", cl.patches, cl.journalWrites)
+			}
+			want := "Normal DomainMovePlanned Moving engine instance 0 off node source onto free nodes such as target is part of a plan to make room for an instance that needs more nodes. " +
+				"The plan may need other moves too. Alfred only reports it and requests no move."
+			recorder := reporter.Recorder.(*record.FakeRecorder)
+			if events := drainEvents(recorder); !hasEvent(events, want) {
+				t.Fatalf("events = %q, want %q", events, want)
+			}
+
+			// The move stays in the plan: same row with the second pass's
+			// timestamp, no new Event, and no owner write.
+			now = testNow.Add(time.Second)
+			loop.RunOnce(context.Background())
+			doc = readCycleRecord(t, reporter.Client)
+			if !doc.Timestamp.Equal(now) {
+				t.Fatalf("second pass timestamp = %v, want %v", doc.Timestamp, now)
+			}
+			if len(doc.Recommendations) != 1 {
+				t.Fatalf("second pass recommendations = %+v, want 1", doc.Recommendations)
+			}
+			second := doc.Recommendations[0]
+			if second.Workload != first.Workload || second.Instance != first.Instance || second.FromNode != first.FromNode ||
+				second.Outcome != OutcomeAdvisory || second.AdvisoryReason != policy.AdvisoryDomainMovePlanned {
+				t.Fatalf("second pass recommendation = %+v, want same move as %+v", second, first)
+			}
+			if events := drainEvents(recorder); hasEvent(events, "DomainMovePlanned") {
+				t.Fatalf("second pass events = %q, want no new Event for the same move", events)
+			}
+			if cl.patches != 0 || cl.journalWrites != 0 {
+				t.Fatalf("second pass: %d patches and %d journal writes, want none", cl.patches, cl.journalWrites)
+			}
+		})
+	}
+}
+
+// executableDomainMoves marks domain defragmentation candidates executable and
+// attaches domainMoveLoopGang as their waiting beneficiary.
+type executableDomainMoves struct{ domaindefrag.Policy }
+
+// domainMoveLoopGang is the waiting gang domainMoveLoop's world holds, which
+// the promoted moves serve.
+const domainMoveLoopGang = "waiting/gang/engine/0@source-zone"
+
+func (p *executableDomainMoves) Evaluate(snap *snapshot.ClusterSnapshot, cfg *config.Config) []policy.Candidate {
+	out := p.Policy.Evaluate(snap, cfg)
+	for i := range out {
+		out[i].Executable, out[i].AdvisoryReason, out[i].Beneficiary = true, "", domainMoveLoopGang
+	}
+	return out
+}
+
+// TestRunOnceRequestsADomainMoveMarkedExecutable is the control for
+// TestRunOnceReportsADomainMoveAndRequestsNothing: once a move is marked
+// executable with domainMoveLoopGang as its beneficiary, RunOnce submits it.
+func TestRunOnceRequestsADomainMoveMarkedExecutable(t *testing.T) {
+	loop, _, cl := domainMoveLoop(t, config.ModeExecute, &executableDomainMoves{})
+	loop.RunOnce(context.Background())
+	if cl.patches != 1 {
+		t.Fatalf("%d InferenceService patches, want the move requested once", cl.patches)
 	}
 }

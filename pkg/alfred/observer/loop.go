@@ -44,6 +44,9 @@ type Loop struct {
 	// leaves every queue unresolved.
 	KueueReader client.Reader
 
+	// Observed, when set, gets the snapshot each RunOnce replaced and the one it published.
+	Observed func(previous, current *snapshot.ClusterSnapshot)
+
 	// Now overrides the clock in tests.
 	Now func() time.Time
 
@@ -88,12 +91,22 @@ func (l *Loop) Start(ctx context.Context) error {
 // RunOnce builds one snapshot and publishes gauges. Exported so tests (and a
 // forced pre-decision refresh) can drive passes directly.
 func (l *Loop) RunOnce(ctx context.Context) error {
-	return l.Refresh(ctx)
+	previous, current, err := l.refresh(ctx)
+	if err == nil && l.Observed != nil {
+		l.Observed(previous, current)
+	}
+	return err
 }
 
 // Refresh serializes the entire build and publication, including gauges and
 // scorer output, across periodic observation and forced decision refreshes.
 func (l *Loop) Refresh(ctx context.Context) error {
+	_, _, err := l.refresh(ctx)
+	return err
+}
+
+// refresh publishes a new snapshot and returns it with the one it replaced.
+func (l *Loop) refresh(ctx context.Context) (previous, current *snapshot.ClusterSnapshot, err error) {
 	l.refreshMu.Lock()
 	defer l.refreshMu.Unlock()
 
@@ -107,6 +120,7 @@ func (l *Loop) Refresh(ctx context.Context) error {
 		PreemptibleLabels:   cfg.SpotPolicy.PreemptibleLabels,
 		DefaultMovable:      cfg.DefaultMovable,
 		KueueReader:         l.KueueReader,
+		GPUQuota:            cfg.Policies.DomainDefragmentation.Requests(),
 		Now:                 l.Now,
 	}
 	if l.OMENativeExecutor != nil {
@@ -120,12 +134,12 @@ func (l *Loop) Refresh(ctx context.Context) error {
 
 	snap, err := snapshot.Build(ctx, l.Reader, opts)
 	if err != nil {
-		return fmt.Errorf("build snapshot: %w", err)
+		return nil, nil, fmt.Errorf("build snapshot: %w", err)
 	}
-	l.latest.Store(snap)
+	previous = l.latest.Swap(snap)
 	l.publish(snap, cfg)
 	l.Metrics.ObservationLoopDuration.Observe(l.now().Sub(started).Seconds())
-	return nil
+	return previous, snap, nil
 }
 
 func (l *Loop) publish(snap *snapshot.ClusterSnapshot, cfg *config.Config) {

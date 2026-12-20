@@ -2015,6 +2015,8 @@ spec:
                     deadline:
                       format: date-time
                       type: string
+                    failureReason:
+                      type: string
                     fromNode:
                       type: string
                     hintTargetNodes:
@@ -2036,10 +2038,29 @@ spec:
                       - Pending
                       - InProgress
                       type: string
+                    placedAt:
+                      format: date-time
+                      type: string
+                    placementTimeoutSeconds:
+                      format: int32
+                      type: integer
                     reason:
                       type: string
                     requestUUID:
                       type: string
+                    requiredTarget:
+                      properties:
+                        topologyKey:
+                          type: string
+                        values:
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - topologyKey
+                      - values
+                      type: object
                     sourceInstance:
                       format: int32
                       type: integer

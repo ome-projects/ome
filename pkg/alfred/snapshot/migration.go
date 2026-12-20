@@ -14,19 +14,44 @@ const (
 	migrationStateReasonStatusInvalid  = "inference replica migration status is invalid"
 )
 
-// observedMigrationRequest is the existing public v1 annotation format. Keep
-// every known field typed, including those not projected into InFlight, so
+// observedMigrationRequest is the public annotation format: version 1, or
+// version 2, which adds a required target and a placement timeout. Keep every
+// known field typed, including those not projected into InFlight, so
 // malformed values cannot silently become accepted as unknown fields.
 type observedMigrationRequest struct {
-	SchemaVersion   string   `json:"schemaVersion"`
-	Component       string   `json:"component"`
-	Instance        int32    `json:"instance"`
-	FromNode        string   `json:"from_node"`
-	HintTargetNodes []string `json:"hint_target_nodes,omitempty"`
-	Reason          string   `json:"reason,omitempty"`
-	RequestedAt     string   `json:"requested_at,omitempty"`
-	RequestedBy     string   `json:"requested_by,omitempty"`
+	SchemaVersion           string                   `json:"schemaVersion"`
+	Component               string                   `json:"component"`
+	Instance                int32                    `json:"instance"`
+	FromNode                string                   `json:"from_node"`
+	HintTargetNodes         []string                 `json:"hint_target_nodes,omitempty"`
+	RequiredTarget          *observedMigrationTarget `json:"required_target,omitempty"`
+	PlacementTimeoutSeconds int64                    `json:"placement_timeout_seconds,omitempty"`
+	Reason                  string                   `json:"reason,omitempty"`
+	RequestedAt             string                   `json:"requested_at,omitempty"`
+	RequestedBy             string                   `json:"requested_by,omitempty"`
 }
+
+// observedMigrationTarget is a version 2 request's required target.
+type observedMigrationTarget struct {
+	TopologyKey string   `json:"topology_key"`
+	Values      []string `json:"values"`
+}
+
+// MigrationEnd is when a migration that ended did so, as its status row
+// says: its completion time, or its start if it has none.
+func MigrationEnd(m v1beta1.MigrationStatus) time.Time {
+	if m.CompletedAt != nil {
+		return m.CompletedAt.Time
+	}
+	return m.StartedAt.Time
+}
+
+// Migration request versions. Version 2 adds a required target and a
+// placement timeout to version 1.
+const (
+	MigrationRequestV1 = "v1"
+	MigrationRequestV2 = "v2"
+)
 
 func migrationAnnotationKey(uuid string) string {
 	return migrationRequestAnnotationPrefix + uuid
@@ -34,7 +59,7 @@ func migrationAnnotationKey(uuid string) string {
 
 // parsePendingMigration observes the public annotation contract without
 // depending on the executor's parser. Unknown additive fields are accepted for
-// v1 version skew; unknown schemas and malformed known fields are rejected.
+// version skew; unknown schemas and malformed known fields are rejected.
 // Alfred additionally checks the request against the observed source instance.
 func parsePendingMigration(uuid string, raw string, workload *Workload) (InFlight, error) {
 	if uuid == "" {
@@ -44,7 +69,7 @@ func parsePendingMigration(uuid string, raw string, workload *Workload) (InFligh
 	if err := json.Unmarshal([]byte(raw), &req); err != nil {
 		return InFlight{}, fmt.Errorf("parse migration request: %w", err)
 	}
-	if req.SchemaVersion != "v1" {
+	if req.SchemaVersion != MigrationRequestV1 && req.SchemaVersion != MigrationRequestV2 {
 		return InFlight{}, fmt.Errorf("unsupported migration request schema version: %q", req.SchemaVersion)
 	}
 	if req.FromNode == "" {
@@ -74,14 +99,18 @@ func parsePendingMigration(uuid string, raw string, workload *Workload) (InFligh
 		}
 	}
 
-	return InFlight{
+	pending := InFlight{
 		UUID:        uuid,
 		Component:   component,
 		Instance:    req.Instance,
 		FromNode:    req.FromNode,
 		RequestedAt: requestedAt,
 		RequestedBy: req.RequestedBy,
-	}, nil
+	}
+	if t := req.RequiredTarget; t != nil {
+		pending.RequiredTarget = &MigrationTarget{TopologyKey: t.TopologyKey, Values: t.Values}
+	}
+	return pending, nil
 }
 
 func hasCurrentMigrationInstance(workload *Workload, component v1beta1.ComponentType, index int32) bool {

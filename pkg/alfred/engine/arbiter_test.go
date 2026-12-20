@@ -890,3 +890,316 @@ func TestArbiterHoldsOffTPUDrainMovesAfterAFailedMove(t *testing.T) {
 		}
 	}
 }
+
+func TestArbiterHoldsOffADomainMoveAfterAFailedMove(t *testing.T) {
+	failed := fenceNow.Add(-50 * time.Minute)
+	b := newFenceCluster().partition("A", settledDrain).partition("E").full("C").
+		instance("prod/a", "A-0").instance("prod/b", "A-1")
+	snap := b.build()
+	cfg := fenceConfig(config.ModeExecute)
+	cands := (&tpudefrag.Policy{}).Evaluate(snap, cfg)
+	if len(cands) != 2 {
+		t.Fatalf("fixture must emit two moves: %+v", cands)
+	}
+	for i := range cands {
+		cands[i].Policy, cands[i].Reason = "domaindefragmentation", policy.ReasonDomainFragmentation
+	}
+	ledger := NewLedger()
+	prodA := types.NamespacedName{Namespace: "prod", Name: "a"}
+	ledger.failedMoves = map[types.NamespacedName]map[types.UID]time.Time{prodA: {"a-uid": failed}}
+
+	decisions := (&Arbiter{Ledger: ledger}).Admit(snap, cands, cfg, fenceNow)
+	if d := decisionFor(t, decisions, "prod/a"); d.Admitted || d.Reason != RejectRecentMoveFailed {
+		t.Fatalf("failed workload's domain move: %+v, want rejected %s", d, RejectRecentMoveFailed)
+	}
+	if d := decisionFor(t, decisions, "prod/b"); !d.Admitted {
+		t.Fatalf("the other workload's domain move: %+v, want admitted", d)
+	}
+}
+
+// TestArbiterRejectsAVersion2MoveUnlessTheMigrationAPIIsVersion2: a move that
+// needs a version 2 request is rejected unless the configured migration API is
+// version 2; a version 1 move is admitted either way.
+func TestArbiterRejectsAVersion2MoveUnlessTheMigrationAPIIsVersion2(t *testing.T) {
+	pinned := pinnedCandidate("prod/a", "node1")
+	timeoutOnly := cand("prod/a", "node1")
+	timeoutOnly.PlacementTimeout = 5 * time.Minute
+	for _, version := range []string{"", "v1", "v2"} {
+		snap := scenario().Build()
+		snap.OMENativeExecutor.WireVersion = version
+		for name, c := range map[string]policy.Candidate{"required target": pinned, "placement timeout": timeoutOnly} {
+			d := admit(t, &Arbiter{}, snap, config.Default(), c)[0]
+			if version == "v2" {
+				if !d.Admitted {
+					t.Fatalf("%s with migration API v2: %+v, want admitted", name, d)
+				}
+			} else if d.Admitted || d.Reason != RejectMigrationAPIVersion {
+				t.Fatalf("%s with migration API %q: %+v, want rejected %s", name, version, d, RejectMigrationAPIVersion)
+			}
+		}
+		if d := admit(t, &Arbiter{}, snap, config.Default(), cand("prod/a", "node1"))[0]; !d.Admitted {
+			t.Fatalf("version 1 move with migration API %q: %+v, want admitted", version, d)
+		}
+	}
+}
+
+// pinnedDomain is a domain of four nodes, each held by a pod a replacement may
+// preempt when occupied, and the nodes the moved Instance runs on.
+func pinnedDomain(occupied bool, moverNodes ...string) *testutil.SnapshotBuilder {
+	b := testutil.NewSnapshot()
+	for i := 1; i <= 4; i++ {
+		node := fmt.Sprintf("domain-%d", i)
+		if b.WithNode(node, "h100", 8); occupied {
+			b.WithOtherOccupant(node, 8)
+		}
+	}
+	for _, node := range moverNodes {
+		b.WithNode(node, "h100", 8)
+	}
+	return b.WithOMENativeExecutor(snapshot.OMENativeExecutorState{Available: true, WireVersion: "v2"})
+}
+
+// TestArbiterAdmitsAPinnedMoveWhoseDomainNodesHoldPreemptiblePods: the policy
+// vouches for a pinned move's room, counting a node held by a pod the
+// replacement may preempt as free. The arbiter claims no node for it, while
+// the same move without a required target has no capacity.
+func TestArbiterAdmitsAPinnedMoveWhoseDomainNodesHoldPreemptiblePods(t *testing.T) {
+	snap := pinnedDomain(true, "source").WithInstance("prod/mover", v1beta1.EngineComponent, constants.OMENative, "source", 8).Build()
+	pinned := pinnedCandidate("prod/mover", "source", "domain-1", "domain-2", "domain-3")
+	pinned.FootprintGPUs = 8
+	d := admit(t, &Arbiter{}, snap, config.Default(), pinned)[0]
+	if !d.Admitted || d.Target != "" {
+		t.Fatalf("pinned move into preemptible nodes: %+v, want admitted with no single target", d)
+	}
+	unpinned := pinned
+	unpinned.RequiredTarget, unpinned.PlacementTimeout = nil, 0
+	if d := admit(t, &Arbiter{}, snap, config.Default(), unpinned)[0]; d.Admitted || d.Reason != RejectNoCapacity {
+		t.Fatalf("the same move without a required target: %+v, want rejected %s", d, RejectNoCapacity)
+	}
+}
+
+// TestArbiterAdmitsAFourNodePinnedMoveWithThreeHints: a pinned gang of four
+// pods needs no listed node per pod; the scheduler places it in the domain.
+func TestArbiterAdmitsAFourNodePinnedMoveWithThreeHints(t *testing.T) {
+	sources := []string{"s1", "s2", "s3", "s4"}
+	snap := pinnedDomain(false, sources...).WithMultiPodInstance("prod/mover", v1beta1.EngineComponent, constants.OMENative, 8, sources...).Build()
+	pinned := pinnedCandidate("prod/mover", "s1", "domain-1", "domain-2", "domain-3")
+	pinned.FootprintGPUs = 32
+	if d := admit(t, &Arbiter{}, snap, config.Default(), pinned)[0]; !d.Admitted {
+		t.Fatalf("four-pod pinned move with three hints: %+v, want admitted", d)
+	}
+	unpinned := pinned
+	unpinned.RequiredTarget, unpinned.PlacementTimeout = nil, 0
+	if d := admit(t, &Arbiter{}, snap, config.Default(), unpinned)[0]; d.Admitted || d.Reason != RejectNoCapacity {
+		t.Fatalf("the same move without a required target: %+v, want rejected %s", d, RejectNoCapacity)
+	}
+	unpinned.HintTargetNodes = append(unpinned.HintTargetNodes, "domain-4")
+	if d := admit(t, &Arbiter{}, snap, config.Default(), unpinned)[0]; !d.Admitted {
+		t.Fatalf("the move without a required target, with a hint per pod: %+v, want admitted", d)
+	}
+}
+
+// TestArbiterKeepsTheSourceCooldownForAPinnedMove: a pinned move claims no
+// target, but its source node still cools.
+func TestArbiterKeepsTheSourceCooldownForAPinnedMove(t *testing.T) {
+	snap := pinnedDomain(true, "source").WithInstance("prod/mover", v1beta1.EngineComponent, constants.OMENative, "source", 8).Build()
+	ledger := NewLedger()
+	ledger.RecordDispatch(DispatchRecord{Workload: types.NamespacedName{Namespace: "prod", Name: "earlier"}, FromNode: "source", At: testNow.Add(-time.Minute)})
+	d := admit(t, &Arbiter{Ledger: ledger}, snap, config.Default(), pinnedCandidate("prod/mover", "source", "domain-1"))[0]
+	if d.Admitted || d.Reason != RejectNodeCooldown {
+		t.Fatalf("pinned move off a cooling source: %+v, want rejected %s", d, RejectNodeCooldown)
+	}
+}
+
+// laneScenario has the workloads prod/w1..prod/w<n>, each with one 2-GPU
+// Instance on its own node and an empty node beside it, and migration API v2.
+func laneScenario(n int) *testutil.SnapshotBuilder {
+	b := testutil.NewSnapshot().WithOMENativeExecutor(snapshot.OMENativeExecutorState{Available: true, WireVersion: "v2"})
+	for i := 1; i <= n; i++ {
+		b.WithNode(fmt.Sprintf("src%d", i), "h100", 8).WithNode(fmt.Sprintf("dst%d", i), "h100", 8).
+			WithInstance(fmt.Sprintf("prod/w%d", i), v1beta1.EngineComponent, constants.OMENative, fmt.Sprintf("src%d", i), 2)
+	}
+	return b
+}
+
+// inFlight gives workload one migration in flight, requested by Alfred for a
+// domain move (domain), for another move (other), or by someone else.
+func inFlight(b *testutil.SnapshotBuilder, ledger *Ledger, workload, kind string) {
+	id := workload + "-migration"
+	b.ConfigureWorkload(workload, func(w *snapshot.Workload) {
+		w.ActiveMigrations = append(w.ActiveMigrations, snapshot.InFlight{UUID: id, RequestedAt: testNow.Add(-5 * time.Minute)})
+	})
+	if kind != "foreign" {
+		if ledger.requests == nil {
+			ledger.requests = map[string]journaledRequest{}
+		}
+		ledger.requests[id] = journaledRequest{domain: kind == "domain", at: testNow.Add(-5 * time.Minute)}
+	}
+}
+
+// completedWithinHour gives workload a terminal migration that ended 20
+// minutes ago, requested by Alfred for a domain move or another move.
+func completedWithinHour(b *testutil.SnapshotBuilder, ledger *Ledger, workload string, domain bool) {
+	id, done := workload+"-done", metav1.NewTime(testNow.Add(-20*time.Minute))
+	b.ConfigureWorkload(workload, func(w *snapshot.Workload) {
+		w.Components[v1beta1.EngineComponent].IR = &v1beta1.InferenceReplica{Status: v1beta1.InferenceReplicaStatus{Migrations: []v1beta1.MigrationStatus{{
+			RequestUUID: id, Phase: v1beta1.MigrationPhaseCompleted, StartedAt: metav1.NewTime(testNow.Add(-25 * time.Minute)), CompletedAt: &done}}}}
+		w.LastMigration = &done.Time
+	})
+	if ledger.requests == nil {
+		ledger.requests = map[string]journaledRequest{}
+	}
+	ledger.requests[id] = journaledRequest{domain: domain, at: testNow.Add(-25 * time.Minute)}
+}
+
+// TestArbiterDomainAdmissionsTakeNoSlotBeforePreflight: with nothing in
+// flight, four domain moves and a GPU defragmentation move are all admitted.
+// The domain admissions take no slot of their own cap of three, which the
+// dispatcher checks on fresh reads, and none of the other moves' three.
+func TestArbiterDomainAdmissionsTakeNoSlotBeforePreflight(t *testing.T) {
+	var cands []policy.Candidate
+	for i := 1; i <= 4; i++ {
+		cands = append(cands, pinnedCandidate(fmt.Sprintf("prod/w%d", i), fmt.Sprintf("src%d", i), fmt.Sprintf("dst%d", i)))
+	}
+	cands = append(cands, cand("prod/w5", "src5", "dst5"))
+	ds := admit(t, &Arbiter{}, laneScenario(5).Build(), config.Default(), cands...)
+	if len(ds) != len(cands) {
+		t.Fatalf("decisions = %d, want %d", len(ds), len(cands))
+	}
+	for _, c := range cands {
+		d := decisionFor(t, ds, c.Workload.String())
+		if !d.Admitted {
+			t.Errorf("%s rejected: %s", c.Workload, d.Reason)
+		}
+	}
+}
+
+type arbiterLaneCase struct {
+	name       string
+	spend      func(*testutil.SnapshotBuilder, *Ledger)
+	wantEvac   string // empty means admitted
+	wantDomain string // empty means admitted
+}
+
+func runArbiterLaneCases(t *testing.T, cases []arbiterLaneCase) {
+	t.Helper()
+	assertAdmit := func(t *testing.T, label string, d Decision, want string) {
+		t.Helper()
+		if want == "" && !d.Admitted {
+			t.Fatalf("%s: %+v, want admitted", label, d)
+		}
+		if want != "" && (d.Admitted || d.Reason != want) {
+			t.Fatalf("%s: %+v, want rejected %q", label, d, want)
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, ledger := laneScenario(12), NewLedger()
+			tc.spend(b, ledger)
+			snap := b.Build()
+			evac := admit(t, &Arbiter{Ledger: ledger}, snap, config.Default(), health("prod/w1", "src1", "dst1"))[0]
+			assertAdmit(t, "health evacuation", evac, tc.wantEvac)
+			dom := admit(t, &Arbiter{Ledger: ledger}, snap, config.Default(), pinnedCandidate("prod/w2", "src2", "dst2"))[0]
+			assertAdmit(t, "domain move", dom, tc.wantDomain)
+		})
+	}
+}
+
+// TestArbiterAdmitsAnEvacuationWhileTheDomainBudgetIsSpent: domain moves fill
+// their in-flight cap, their hourly cap, or open their breaker; a health
+// evacuation is admitted all the same, while a domain move is not.
+func TestArbiterAdmitsAnEvacuationWhileTheDomainBudgetIsSpent(t *testing.T) {
+	runArbiterLaneCases(t, []arbiterLaneCase{
+		{
+			name: "in-flight cap",
+			spend: func(b *testutil.SnapshotBuilder, l *Ledger) {
+				for i := 3; i <= 5; i++ {
+					inFlight(b, l, fmt.Sprintf("prod/w%d", i), "domain")
+				}
+			},
+			wantDomain: RejectInFlightCap,
+		},
+		{
+			name: "hourly cap",
+			spend: func(_ *testutil.SnapshotBuilder, l *Ledger) {
+				l.requests = map[string]journaledRequest{}
+				for i := range 20 {
+					l.requests[fmt.Sprintf("domain-%d", i)] = journaledRequest{domain: true, at: testNow.Add(-30 * time.Minute)}
+				}
+			},
+			wantDomain: RejectHourlyCap,
+		},
+		{
+			name: "ten domain moves completed within the hour",
+			spend: func(b *testutil.SnapshotBuilder, l *Ledger) {
+				for i := 3; i <= 12; i++ {
+					completedWithinHour(b, l, fmt.Sprintf("prod/w%d", i), true)
+				}
+			},
+		},
+		{
+			name: "breaker open",
+			spend: func(_ *testutil.SnapshotBuilder, l *Ledger) {
+				for range 4 {
+					l.domainBreaker.record(false, testNow.Add(-time.Minute))
+				}
+			},
+			wantDomain: RejectCircuitBreakerOpen,
+		},
+	})
+}
+
+// TestArbiterAdmitsADomainMoveWhileTheOtherBudgetIsSpent is the reverse:
+// Alfred's other moves fill their in-flight cap or their hourly cap, or their
+// breaker opens; a domain move is admitted all the same.
+func TestArbiterAdmitsADomainMoveWhileTheOtherBudgetIsSpent(t *testing.T) {
+	runArbiterLaneCases(t, []arbiterLaneCase{
+		{
+			name: "in-flight cap",
+			spend: func(b *testutil.SnapshotBuilder, l *Ledger) {
+				for i := 3; i <= 5; i++ {
+					inFlight(b, l, fmt.Sprintf("prod/w%d", i), "other")
+				}
+			},
+			wantEvac: RejectInFlightCap,
+		},
+		{
+			name: "hourly cap",
+			spend: func(b *testutil.SnapshotBuilder, l *Ledger) {
+				for i := 3; i <= 12; i++ {
+					completedWithinHour(b, l, fmt.Sprintf("prod/w%d", i), false)
+				}
+			},
+			wantEvac: RejectHourlyCap,
+		},
+		{
+			name: "breaker open",
+			spend: func(_ *testutil.SnapshotBuilder, l *Ledger) {
+				for range 4 {
+					l.RecordOutcome(false, testNow.Add(-time.Minute))
+				}
+			},
+			wantEvac: RejectCircuitBreakerOpen,
+		},
+	})
+}
+
+// TestArbiterCountsAnotherRequestersMigrationTowardTheDomainCap: a migration
+// Alfred did not request counts toward the domain moves' in-flight cap, and
+// keeps only its own workload busy.
+func TestArbiterCountsAnotherRequestersMigrationTowardTheDomainCap(t *testing.T) {
+	b, ledger := laneScenario(3), NewLedger()
+	inFlight(b, ledger, "prod/w3", "foreign")
+	snap := b.Build()
+	cfg := config.Default()
+	if d := admit(t, &Arbiter{Ledger: ledger}, snap, cfg, pinnedCandidate("prod/w1", "src1", "dst1"))[0]; !d.Admitted {
+		t.Fatalf("domain move beside another requester's migration: %+v, want admitted", d)
+	}
+	if d := admit(t, &Arbiter{Ledger: ledger}, snap, cfg, pinnedCandidate("prod/w3", "src3", "dst3"))[0]; d.Admitted || d.Reason != RejectWorkloadBusy {
+		t.Fatalf("domain move of the migrating workload: %+v, want rejected %s", d, RejectWorkloadBusy)
+	}
+	cfg.Policies.DomainDefragmentation.MaxInFlight = 1
+	if d := admit(t, &Arbiter{Ledger: ledger}, snap, cfg, pinnedCandidate("prod/w1", "src1", "dst1"))[0]; d.Admitted || d.Reason != RejectInFlightCap {
+		t.Fatalf("domain move with a cap of one: %+v, want rejected %s", d, RejectInFlightCap)
+	}
+}

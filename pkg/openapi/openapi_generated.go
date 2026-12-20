@@ -146,6 +146,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.MigrationEvent":                     schema_pkg_apis_ome_v1beta1_MigrationEvent(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.MigrationHistoryEntry":              schema_pkg_apis_ome_v1beta1_MigrationHistoryEntry(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.MigrationPolicy":                    schema_pkg_apis_ome_v1beta1_MigrationPolicy(ref),
+		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.MigrationRequiredTarget":            schema_pkg_apis_ome_v1beta1_MigrationRequiredTarget(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.MigrationStatus":                    schema_pkg_apis_ome_v1beta1_MigrationStatus(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.ModelCacheStatus":                   schema_pkg_apis_ome_v1beta1_ModelCacheStatus(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.ModelCopies":                        schema_pkg_apis_ome_v1beta1_ModelCopies(ref),
@@ -10426,6 +10427,48 @@ func schema_pkg_apis_ome_v1beta1_MigrationPolicy(ref common.ReferenceCallback) c
 	}
 }
 
+func schema_pkg_apis_ome_v1beta1_MigrationRequiredTarget(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MigrationRequiredTarget admits the nodes whose label TopologyKey holds one of Values.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"topologyKey": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TopologyKey is the node label key.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"values": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Values are the label values a node may hold.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Default: "",
+										Type:    []string{"string"},
+										Format:  "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"topologyKey", "values"},
+			},
+		},
+	}
+}
+
 func schema_pkg_apis_ome_v1beta1_MigrationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -10470,6 +10513,12 @@ func schema_pkg_apis_ome_v1beta1_MigrationStatus(ref common.ReferenceCallback) c
 							Ref:         ref("k8s.io/apimachinery/pkg/apis/meta/v1.Time"),
 						},
 					},
+					"placedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PlacedAt is when every pod of the surge replacement was first seen on a node, recorded only for a move with a placement timeout, which no longer applies from then on.",
+							Ref:         ref("k8s.io/apimachinery/pkg/apis/meta/v1.Time"),
+						},
+					},
 					"fromNode": {
 						SchemaProps: spec.SchemaProps{
 							Description: "FromNode is the node the source is being moved off. Auto: the excluded node.",
@@ -10497,6 +10546,19 @@ func schema_pkg_apis_ome_v1beta1_MigrationStatus(ref common.ReferenceCallback) c
 							},
 						},
 					},
+					"requiredTarget": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RequiredTarget confines every pod of the surge replacement to the nodes it names.",
+							Ref:         ref("sigs.k8s.io/ome/pkg/apis/ome/v1beta1.MigrationRequiredTarget"),
+						},
+					},
+					"placementTimeoutSeconds": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PlacementTimeoutSeconds is how long the surge replacement has to be placed on nodes; zero sets no limit. The time counts from the request's acceptance while no replacement is allocated, and then from the allocation or the creation of the replacement's first pod, whichever is later. A replacement with no pod yet is left to Deadline.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 					"phase": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Phase is the migration lifecycle phase. See MigrationPhase for the Manual chain, the Auto born-terminal rule, and the terminal set.",
@@ -10522,6 +10584,13 @@ func schema_pkg_apis_ome_v1beta1_MigrationStatus(ref common.ReferenceCallback) c
 					"message": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Message describes the current blocker (non-terminal) or the terminal outcome.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"failureReason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "FailureReason is PlacementTimeout when the request's placement timeout failed the entry, and empty otherwise.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -10556,7 +10625,7 @@ func schema_pkg_apis_ome_v1beta1_MigrationStatus(ref common.ReferenceCallback) c
 			},
 		},
 		Dependencies: []string{
-			"k8s.io/apimachinery/pkg/apis/meta/v1.Time"},
+			"k8s.io/apimachinery/pkg/apis/meta/v1.Time", "sigs.k8s.io/ome/pkg/apis/ome/v1beta1.MigrationRequiredTarget"},
 	}
 }
 

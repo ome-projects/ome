@@ -28,6 +28,9 @@ const (
 	// ReasonTPUFragmentation moves an Instance off a TPU partition that the
 	// TPU defragmentation policy is emptying.
 	ReasonTPUFragmentation = "TPUFragmentation"
+	// ReasonDomainFragmentation moves an Instance to another topology domain,
+	// so that the domain it leaves has room for a large gang.
+	ReasonDomainFragmentation = "DomainFragmentation"
 )
 
 // Advisory reasons: why an emitted Candidate is not executable. Advisory
@@ -94,6 +97,10 @@ const (
 	// within the holdoff, and no move of it has succeeded since. The same
 	// move would likely fail again.
 	AdvisoryRecentMoveFailed = "RecentMoveFailed"
+	// AdvisoryDomainMovePlanned: the domain defragmentation policy plans to
+	// move this Instance to another topology domain and does not request it:
+	// it requests only the moves a waiting gang needs, and only with execute.
+	AdvisoryDomainMovePlanned = "DomainMovePlanned"
 )
 
 // ComponentWideInstance marks a Candidate that addresses a whole component
@@ -148,6 +155,20 @@ type Candidate struct {
 	// is not part of operator-facing reports. Empty means the Arbiter falls
 	// back to HintTargetNodes for compatibility with pluggable policies.
 	PlacementTargetNodes []string
+	// RequiredTarget confines the replacement to the nodes whose label
+	// TopologyKey has one of Values. Nil leaves the scheduler free. A
+	// request with a required target needs migration API v2.
+	RequiredTarget *snapshot.MigrationTarget
+	// Nodes is how many nodes the replacement of a move with a required
+	// target takes; its hints may name fewer.
+	Nodes int
+	// PlacementTimeout ends the move when the replacement is not bound to
+	// nodes within this time. Zero sets no timeout.
+	PlacementTimeout time.Duration
+	// Beneficiary names what the move makes room for, in the String form of
+	// snapshot.Beneficiary: "<namespace>/<name>/<component>/<index>@<domain>".
+	// A domain move without one is refused; other moves leave it empty.
+	Beneficiary string
 
 	// Executable=false marks an advisory finding; AdvisoryReason says why.
 	Executable     bool

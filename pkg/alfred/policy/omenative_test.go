@@ -343,3 +343,26 @@ func TestAtomicSurgeExcludesMaintenanceNodes(t *testing.T) {
 		t.Fatalf("surge succeeded without an available target: %+v", plan)
 	}
 }
+
+func TestInCooldown(t *testing.T) {
+	now := testutil.ReferenceTime
+	ago := func(d time.Duration) *time.Time { moved := now.Add(-d); return &moved }
+	override := func(d time.Duration) *time.Duration { return &d }
+	// The configured per-workload cooldown is 30 minutes.
+	for name, tc := range map[string]struct {
+		lastMigration *time.Time
+		override      *time.Duration
+		want          bool
+	}{
+		"never moved":                               {nil, nil, false},
+		"moved within the cooldown":                 {ago(29 * time.Minute), nil, true},
+		"moved exactly one cooldown ago":            {ago(30 * time.Minute), nil, false},
+		"a shorter cooldown of its own has run out": {ago(20 * time.Minute), override(10 * time.Minute), false},
+		"a longer cooldown of its own still runs":   {ago(45 * time.Minute), override(time.Hour), true},
+	} {
+		w := &snapshot.Workload{LastMigration: tc.lastMigration, CooldownOverride: tc.override}
+		if got := InCooldown(w, config.Default(), now); got != tc.want {
+			t.Errorf("%s: InCooldown = %v, want %v", name, got, tc.want)
+		}
+	}
+}

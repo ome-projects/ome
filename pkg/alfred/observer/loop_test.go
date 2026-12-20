@@ -2,6 +2,7 @@ package observer
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
@@ -246,5 +248,44 @@ func TestRunOnceReadsKueueThroughKueueReader(t *testing.T) {
 	snap := loop.Latest()
 	if _, _, resolved := snap.Kueue.ClusterQueue("team", "lq"); snap.Kueue.Error != "" || !resolved {
 		t.Fatalf("Kueue = %+v, want the queue resolved through KueueReader", snap.Kueue)
+	}
+}
+
+// TestRunOnceReportsConsecutiveObservations checks that each observation pass
+// hands Observed the snapshot it replaced, which may be one a decision loop
+// refresh published, and that refreshes and failed passes call nothing.
+func TestRunOnceReportsConsecutiveObservations(t *testing.T) {
+	loop, _ := newTestLoop(t)
+	type pair struct{ previous, current *snapshot.ClusterSnapshot }
+	var observed []pair
+	loop.Observed = func(previous, current *snapshot.ClusterSnapshot) {
+		observed = append(observed, pair{previous, current})
+	}
+	ctx := context.Background()
+	if err := loop.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := loop.Latest()
+	if err := loop.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refreshed := loop.Latest()
+	if err := loop.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(observed) != 2 || observed[0] != (pair{nil, first}) || observed[1] != (pair{refreshed, loop.Latest()}) || refreshed == first {
+		t.Fatalf("observed %+v, want (nil, %p) then (%p, %p)", observed, first, refreshed, loop.Latest())
+	}
+	listErr := errors.New("list failed")
+	loop.Reader = interceptor.NewClient(loop.Reader.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return listErr
+		},
+	})
+	if err := loop.RunOnce(ctx); !errors.Is(err, listErr) {
+		t.Fatalf("list failure: %v", err)
+	}
+	if len(observed) != 2 {
+		t.Fatalf("observations = %d, want 2", len(observed))
 	}
 }
