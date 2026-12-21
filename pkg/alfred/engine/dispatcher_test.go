@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -273,42 +275,87 @@ func TestDispatcherSubmitsRealDefragmentationCandidate(t *testing.T) {
 	}
 }
 
-func TestDispatcherWithholdsUnprovenPriorMigrationAffinityBeforeWorker(t *testing.T) {
+// TestDispatcherMovesSourceAnEarlierMoveCreated checks that a source Pod
+// carrying only an earlier move's rules (a one-node hostname and node-name
+// exclusion pair and the weight-50 hostname preference) is simulated and dispatched, while a source
+// Pod with any other node affinity the template lacks is still withheld
+// before the worker. The simulated replacement drops the old move's rules,
+// as the consumer does.
+func TestDispatcherMovesSourceAnEarlierMoveCreated(t *testing.T) {
+	earlierMove := corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"earlier-source"}}
+	earlierMoveName := corev1.NodeSelectorRequirement{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"earlier-source"}}
+	pinned := corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"target"}}
 	for _, member := range []string{"source-pod", "source-worker"} {
-		t.Run(member, func(t *testing.T) {
-			d, cl, _, c, cfg, arbiter := dispatchFixture(t, member == "source-worker")
-			var pod corev1.Pod
-			if err := cl.Client.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: member}, &pod); err != nil {
-				t.Fatal(err)
-			}
-			if pod.Spec.Affinity == nil {
-				pod.Spec.Affinity = &corev1.Affinity{}
-			}
-			pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{
-				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{{
-					Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"earlier-source"},
-				}}}}},
-				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{Weight: 50, Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
-					Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"source", "earlier-alternate"},
-				}}}}},
-			}
-			if err := cl.Client.Update(context.Background(), &pod); err != nil {
-				t.Fatal(err)
-			}
-			observed, err := d.freshObservation(context.Background(), cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			calls := 0
-			d.Simulator = simulationFunc(func(_ context.Context, r scheduling.Request) (scheduling.Result, error) {
-				calls++
-				return feasiblePrediction(r), nil
+		for name, required := range map[string][]corev1.NodeSelectorRequirement{
+			"earlier move": {earlierMove},
+			"pinned":       {earlierMove, pinned},
+		} {
+			t.Run(member+"/"+name, func(t *testing.T) {
+				d, cl, _, c, cfg, arbiter := dispatchFixture(t, member == "source-worker")
+				// An earlier move renders its rules on every Pod of the
+				// Instance; the pinned rule is on the member alone.
+				pods := []string{member}
+				if member == "source-worker" {
+					pods = append(pods, "source-pod")
+				}
+				for _, podName := range pods {
+					var pod corev1.Pod
+					if err := cl.Client.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: podName}, &pod); err != nil {
+						t.Fatal(err)
+					}
+					if pod.Spec.Affinity == nil {
+						pod.Spec.Affinity = &corev1.Affinity{}
+					}
+					rules := required
+					if podName != member {
+						rules = []corev1.NodeSelectorRequirement{earlierMove}
+					}
+					pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{
+						RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: rules, MatchFields: []corev1.NodeSelectorRequirement{earlierMoveName}}}},
+						PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{Weight: 50, Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
+							Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"source", "earlier-alternate"},
+						}}}}},
+					}
+					if err := cl.Client.Update(context.Background(), &pod); err != nil {
+						t.Fatal(err)
+					}
+				}
+				observed, err := d.freshObservation(context.Background(), cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls := 0
+				var simulated scheduling.Request
+				d.Simulator = simulationFunc(func(_ context.Context, r scheduling.Request) (scheduling.Result, error) {
+					calls++
+					simulated = r
+					return feasiblePrediction(r), nil
+				})
+				_, decisions := d.Execute(context.Background(), observed, []policy.Candidate{c}, cfg, arbiter)
+				got := decisionFor(t, decisions, "prod/a")
+				if name == "pinned" {
+					if got.DispatchReason != "SourceUnsupported" || calls != 0 || cl.patches != 0 {
+						t.Fatalf("node affinity no move renders reached worker or dispatch: %+v calls=%d patches=%d", got, calls, cl.patches)
+					}
+					return
+				}
+				if got.DispatchStatus != "submitted" || calls != 1 || cl.patches != 1 {
+					t.Fatalf("a source an earlier move created was not dispatched: %+v calls=%d patches=%d", got, calls, cl.patches)
+				}
+				for _, replacement := range simulated.ReplacementPods {
+					for _, term := range replacement.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+						if slices.ContainsFunc(term.MatchExpressions, func(r corev1.NodeSelectorRequirement) bool { return reflect.DeepEqual(r, earlierMove) }) || len(term.MatchFields) != 0 {
+							t.Fatalf("replacement kept the earlier move's exclusion: %+v", term)
+						}
+					}
+					for _, preferred := range replacement.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution {
+						if slices.Contains(preferred.Preference.MatchExpressions[0].Values, "earlier-alternate") {
+							t.Fatalf("replacement kept the earlier move's preference: %+v", preferred)
+						}
+					}
+				}
 			})
-			_, decisions := d.Execute(context.Background(), observed, []policy.Candidate{c}, cfg, arbiter)
-			if got := decisionFor(t, decisions, "prod/a"); got.DispatchReason != "SourceUnsupported" || calls != 0 || cl.patches != 0 {
-				t.Fatalf("unproven live affinity reached worker or dispatch: %+v calls=%d patches=%d", got, calls, cl.patches)
-			}
-		})
+		}
 	}
 }
 
