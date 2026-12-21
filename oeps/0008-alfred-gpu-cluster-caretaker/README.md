@@ -2269,8 +2269,10 @@ journal drops it. A written request whose InferenceService is gone (not found,
 or recreated with another UID) resolves as `failed` with reason
 `OwnerDeleted`, since its annotation and InferenceReplica went with that
 object. Neither is a move outcome: no failure backoff, breaker outcome or
-holdoff. A request whose InferenceService cannot be read, or whose
-InferenceReplica was replaced, keeps waiting.
+holdoff, and an `OwnerDeleted` request's cooldowns run from its last write
+attempt, not from when Alfred noticed the deletion. A written request whose
+InferenceService cannot be read, or whose InferenceReplica was replaced, keeps
+waiting.
 Uncertain retries preserve the same UUID/payload and repeat fresh preflight.
 Late acknowledgement/completion remains observable across leader changes.
 

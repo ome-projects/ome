@@ -89,7 +89,7 @@ func dispatchBudget(s *input.Snapshot, j *dispatchJournal, c policy.Candidate, c
 		if e.UUID == existingUUID(existing) {
 			continue
 		}
-		if e.Workload == c.Workload && e.CompletedAt != nil && now.Sub(*e.CompletedAt) < workloadWindow {
+		if at, done := cooldownStart(e); done && e.Workload == c.Workload && now.Sub(at) < workloadWindow {
 			return "Cooldown"
 		}
 	}
@@ -252,14 +252,30 @@ func existingUUID(e *dispatchEntry) string {
 	return e.UUID
 }
 
+// cooldownStart reports when a resolved entry's cooldowns start. An
+// OwnerDeleted entry resolves when Alfred notices the deletion, which can be
+// long after the write, so its cooldowns run from the last write attempt.
+func cooldownStart(e dispatchEntry) (time.Time, bool) {
+	if e.CompletedAt == nil {
+		return time.Time{}, false
+	}
+	if !moveOutcome(e) {
+		if e.LastAttempt != nil {
+			return *e.LastAttempt, true
+		}
+		return e.CreatedAt, true
+	}
+	return *e.CompletedAt, true
+}
+
 func journalNodeCooling(j *dispatchJournal, node string, window time.Duration, now time.Time, existing *dispatchEntry) bool {
 	for _, e := range j.Entries {
 		if e.UUID == existingUUID(existing) {
 			continue
 		}
-		at := e.CreatedAt
-		if e.CompletedAt != nil {
-			at = *e.CompletedAt
+		at, done := cooldownStart(e)
+		if !done {
+			at = e.CreatedAt
 		}
 		if now.Sub(at) >= window {
 			continue
