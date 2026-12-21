@@ -81,7 +81,7 @@ func (d *Dispatcher) captureFor(ctx context.Context, sliceMove bool, source inpu
 // observationFrom builds a snapshot from reader. Kueue's queues are always
 // read through the lossless Reader, even when reader is the cache.
 func (d *Dispatcher) observationFrom(ctx context.Context, reader client.Reader, cfg *config.Config) (*snapshot.ClusterSnapshot, error) {
-	return snapshot.Build(ctx, reader, snapshot.Options{Now: d.now, DefaultMovable: cfg.DefaultMovable, KueueReader: d.Reader,
+	return snapshot.Build(ctx, reader, snapshot.Options{Config: cfg, Now: d.now, DefaultMovable: cfg.DefaultMovable, KueueReader: d.Reader,
 		TriggerConditions: cfg.Policies.NodeHealth.TriggerConditions, PreemptibleLabels: cfg.SpotPolicy.PreemptibleLabels,
 		NodeSuspicionWindow: cfg.NodeSuspicionWindow(), MaintenanceTriggers: cfg.Policies.NodeHealth.Maintenance.Triggers,
 		OMENativeExecutor: snapshot.OMENativeExecutorState{Available: true, WireVersion: "v1", Reason: "OperatorConfigured"}})

@@ -6,6 +6,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	"sigs.k8s.io/ome/pkg/alfred/config"
 )
 
 // Metrics holds every Alfred series. Snapshot-derived gauges are published by
@@ -49,6 +51,7 @@ type Metrics struct {
 	DecisionLoopDuration    prometheus.Histogram
 	LeaderStatus            *prometheus.GaugeVec   // pod
 	PolicyReload            *prometheus.CounterVec // outcome
+	ConfigLoaded            prometheus.Gauge
 	CircuitBreakerState     prometheus.Gauge
 	OMENativeUnavailable    prometheus.Gauge
 }
@@ -171,6 +174,10 @@ func New(reg prometheus.Registerer) *Metrics {
 			Name: "alfred_policy_reload_total",
 			Help: "Config reload attempts by outcome (success or failure).",
 		}, []string{"outcome"}),
+		ConfigLoaded: factory.NewGauge(prometheus.GaugeOpts{
+			Name: "alfred_config_loaded",
+			Help: "1 once a configuration has been accepted and is in force; 0 before, when no policy runs.",
+		}),
 		CircuitBreakerState: factory.NewGauge(prometheus.GaugeOpts{
 			Name: "alfred_circuit_breaker_state",
 			Help: "1 while the execution circuit breaker is open, 0 while closed.",
@@ -182,9 +189,13 @@ func New(reg prometheus.Registerer) *Metrics {
 	}
 }
 
-// ObserveConfigReload implements the config package's ReloadObserver.
+// ObserveConfigReload implements the config package's ReloadObserver. An
+// accepted configuration stays in force, so a later failure keeps the gauge.
 func (m *Metrics) ObserveConfigReload(outcome string) {
 	m.PolicyReload.WithLabelValues(outcome).Inc()
+	if outcome == config.OutcomeSuccess {
+		m.ConfigLoaded.Set(1)
+	}
 }
 
 // ResetSnapshotGauges clears the node- and pool-keyed snapshot gauges before

@@ -101,6 +101,7 @@ func (l *Loop) Refresh(ctx context.Context) error {
 	cfg := l.Store.Get()
 
 	opts := snapshot.Options{
+		Config:              cfg,
 		TriggerConditions:   cfg.Policies.NodeHealth.TriggerConditions,
 		NodeSuspicionWindow: cfg.NodeSuspicionWindow(),
 		MaintenanceTriggers: cfg.Policies.NodeHealth.Maintenance.Triggers,

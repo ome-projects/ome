@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -81,17 +82,18 @@ var _ manager.LeaderElectionRunnable = &DecisionLoop{}
 // NeedLeaderElection returns true: exactly one replica decides and acts.
 func (l *DecisionLoop) NeedLeaderElection() bool { return true }
 
-// Start runs an immediate first pass, then regular passes at
-// decisionLoopInterval. Early signals add fresh, serialized passes without
-// moving the current regular deadline. The interval is reloaded when a
-// regular deadline is consumed, including a deadline coincident with an early
-// signal, and when the active configuration changes: the pending deadline is
-// then recomputed under the new interval from the point the current one was
-// armed, running at once if that instant has already passed. A leader elected
-// before the ConfigMap is applied thus follows the configured cadence as soon
-// as it lands instead of waiting out the built-in default.
+// Start runs a first pass once a configuration has been accepted, then
+// regular passes at decisionLoopInterval; before that no policy runs. Early
+// signals add fresh, serialized passes without moving the current regular
+// deadline. The interval is reloaded when a regular deadline is consumed,
+// including a deadline coincident with an early signal, and when the active
+// configuration changes: the pending deadline is then recomputed under the
+// new interval from the point the current one was armed, running at once if
+// that instant has already passed.
 func (l *DecisionLoop) Start(ctx context.Context) error {
-	l.RunOnce(ctx)
+	if !l.firstPass(ctx) {
+		return nil
+	}
 	// Subscribe before reading the interval so an update landing between the
 	// two still wakes the loop.
 	changed := l.Store.Changed()
@@ -161,6 +163,22 @@ func (l *DecisionLoop) Start(ctx context.Context) error {
 	}
 }
 
+// firstPass runs the first decision pass once the store holds an accepted
+// configuration. It returns false if ctx ends before one is accepted.
+func (l *DecisionLoop) firstPass(ctx context.Context) bool {
+	changed := l.Store.Changed()
+	if !l.Store.Loaded() {
+		l.Log.Info("no configuration accepted yet; no policy runs until one is")
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+		}
+	}
+	l.RunOnce(ctx)
+	return true
+}
+
 // runRegularPass runs the pass owed at a regular deadline. An early signal
 // already pending is folded into one fresh pass; a failed refresh skips that
 // pass, but the consumed deadline still resets normal cadence.
@@ -188,6 +206,14 @@ func (l *DecisionLoop) runFreshDecisionLogged(ctx context.Context) {
 }
 
 func (l *DecisionLoop) runFreshDecision(ctx context.Context) error {
+	if err := l.refresh(ctx); err != nil {
+		return err
+	}
+	l.RunOnce(ctx)
+	return nil
+}
+
+func (l *DecisionLoop) refresh(ctx context.Context) error {
 	refresher, ok := l.Snapshots.(snapshotRefresher)
 	if !ok {
 		return fmt.Errorf("snapshot source does not support refresh")
@@ -195,20 +221,20 @@ func (l *DecisionLoop) runFreshDecision(ctx context.Context) error {
 	if err := refresher.Refresh(ctx); err != nil {
 		return fmt.Errorf("refresh snapshot: %w", err)
 	}
-	l.RunOnce(ctx)
 	return nil
 }
 
-// RunOnce executes one decision pass against the latest snapshot. Exported
-// for tests; Start is its only production caller.
+// RunOnce executes one decision pass against a snapshot observed under the
+// configuration in force. Exported for tests; Start is its only production
+// caller.
 func (l *DecisionLoop) RunOnce(ctx context.Context) {
 	started := l.now()
-	snap := l.Snapshots.Latest()
-	if snap == nil {
-		l.Log.V(1).Info("no snapshot yet; skipping decision pass")
+	snap, err := l.observation(ctx)
+	if err != nil {
+		l.Log.Error(err, "skipping decision pass")
 		return
 	}
-	cfg := l.Store.Get()
+	cfg := snap.Config
 	snap = l.withMoveHoldoffs(ctx, snap)
 
 	l.Reporter.ReportOMENativeState(snap.OMENativeExecutor.Available)
@@ -246,6 +272,35 @@ func (l *DecisionLoop) RunOnce(ctx context.Context) {
 	l.Reporter.ReportCycle(ctx, candidates, decisions, cfg, l.now(), snap.Timestamp)
 
 	l.Metrics.DecisionLoopDuration.Observe(l.now().Sub(started).Seconds())
+}
+
+// observation returns a snapshot observed under the configuration in force.
+// The latest snapshot is refreshed once when absent or observed under another
+// configuration, such as the built-in defaults before the first accepted
+// document; if the refresh fails, there is nothing to decide on.
+func (l *DecisionLoop) observation(ctx context.Context) (*snapshot.ClusterSnapshot, error) {
+	if snap := l.matchingSnapshot(); snap != nil {
+		return snap, nil
+	}
+	if err := l.refresh(ctx); err != nil {
+		return nil, err
+	}
+	if snap := l.matchingSnapshot(); snap != nil {
+		return snap, nil
+	}
+	return nil, errors.New("no snapshot observed under the configuration in force")
+}
+
+// matchingSnapshot returns the latest snapshot if it was observed under the
+// configuration in force. The snapshot is read before the configuration so an
+// observation started before a reload and published after it never matches.
+func (l *DecisionLoop) matchingSnapshot() *snapshot.ClusterSnapshot {
+	snap := l.Snapshots.Latest()
+	cfg := l.Store.Get()
+	if snap == nil || snap.Config != cfg {
+		return nil
+	}
+	return snap
 }
 
 func (l *DecisionLoop) now() time.Time {
