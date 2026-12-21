@@ -242,13 +242,9 @@ func FormatParamCount(count int64) string {
 		return fmt.Sprintf("%d", count)
 	}
 
-	if value == float64(int64(value)) {
-		return fmt.Sprintf("%d%s", int64(value), suffix)
-	}
-	if value*100 == float64(int64(value*100)) {
-		return fmt.Sprintf("%.1f%s", value, suffix)
-	}
-	return fmt.Sprintf("%.2f%s", value, suffix)
+	// Keep up to two decimals, dropping trailing zeros: 1.50 -> 1.5, 2.00 -> 2.
+	formatted := strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", value), "0"), ".")
+	return formatted + suffix
 }
 
 // EstimateModelSizeBytes estimates model size in bytes from parameter
