@@ -96,6 +96,64 @@ type QuantizationConfig struct {
 	ActivationScheme    string   `json:"activation_scheme,omitempty"`
 	Format              string   `json:"fmt,omitempty"`
 	WeightBlockSize     []int    `json:"weight_block_size,omitempty"`
+	// CompressionFormat is the compressed-tensors storage format
+	// ("pack-quantized", "naive-quantized", "float-quantized", ...).
+	// A config group may override it with its own format.
+	CompressionFormat string `json:"format,omitempty"`
+	// ConfigGroups holds the compressed-tensors quantization schemes.
+	// The weight precision lives here, not in a top-level "bits".
+	ConfigGroups map[string]CompressedTensorsConfigGroup `json:"config_groups,omitempty"`
+}
+
+// CompressedTensorsConfigGroup is one entry of a compressed-tensors
+// quantization_config.config_groups block.
+type CompressedTensorsConfigGroup struct {
+	Format  string                      `json:"format,omitempty"`
+	Weights *CompressedTensorsQuantArgs `json:"weights,omitempty"`
+}
+
+// CompressedTensorsQuantArgs is the part of a compressed-tensors
+// QuantizationArgs block that decides how weights are stored.
+type CompressedTensorsQuantArgs struct {
+	NumBits int    `json:"num_bits,omitempty"`
+	Type    string `json:"type,omitempty"`
+}
+
+// compressedTensorsPackedFormat is the compressed-tensors format that
+// packs integer weights into int32 words (weight_packed tensors).
+const compressedTensorsPackedFormat = "pack-quantized"
+
+// packedWeightBits returns the integer weight width of a
+// compressed-tensors pack-quantized model, or 0 when nothing is
+// packed or the packed groups disagree. A mixed-width model would need
+// each tensor matched to its group's targets; until then it keeps the
+// unpacked count rather than guess a factor.
+func (c *QuantizationConfig) packedWeightBits() int {
+	if c == nil || len(c.ConfigGroups) == 0 {
+		return 0
+	}
+	bits := 0
+	for _, group := range c.ConfigGroups {
+		format := group.Format
+		if format == "" {
+			format = c.CompressionFormat
+		}
+		if format != compressedTensorsPackedFormat || group.Weights == nil {
+			continue
+		}
+		if group.Weights.Type != "" && group.Weights.Type != "int" {
+			continue
+		}
+		n := group.Weights.NumBits
+		if n <= 0 || n >= 32 {
+			continue
+		}
+		if bits != 0 && bits != n {
+			return 0
+		}
+		bits = n
+	}
+	return bits
 }
 
 // ExcludePatterns returns the first non-empty excluded-modules list
@@ -132,8 +190,9 @@ func (c *QuantizationConfig) ToHFQuantConfig() *HFQuantConfig {
 	return &HFQuantConfig{
 		QuantMethod: c.QuantMethod,
 		Quantization: HFQuantConfigDetails{
-			QuantAlgo:      algo,
-			ExcludeModules: c.ExcludePatterns(),
+			QuantAlgo:        algo,
+			ExcludeModules:   c.ExcludePatterns(),
+			PackedWeightBits: c.packedWeightBits(),
 		},
 	}
 }
