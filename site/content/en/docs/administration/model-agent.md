@@ -344,18 +344,12 @@ The Model Agent exposes several HTTP endpoints for monitoring:
 
 #### Basic Health Check (`/healthz`)
 
-```go
-func (h *HealthHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-    // Check if models root directory is accessible
-    if _, err := os.Stat(h.modelsRootDir); err != nil {
-        http.Error(w, "Models directory not accessible", http.StatusServiceUnavailable)
-        return
-    }
+The DaemonSet uses `/healthz` as its readiness probe. It passes when the models root directory (`--models-root-dir`) exists, is a directory, and either:
 
-    w.WriteHeader(http.StatusOK)
-    w.Write([]byte("OK"))
-}
-```
+- the agent can write to it, or
+- it is on a read-only mount and the agent can read it. This supports a shared model store mounted read-only on serving nodes for `local://` models. Models that the agent downloads (for example `hf://` or `oci://`) still need a writable models root.
+
+Any other failure, such as missing write permission on a writable file system, fails the check.
 
 #### Readiness Check (`/readyz`)
 
