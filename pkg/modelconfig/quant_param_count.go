@@ -142,6 +142,7 @@ var excludeGlobCache sync.Map
 //	NVFP4 / MXFP4 / FP4 in U8/I8 → 2
 //	INT4_* / W4A* in I32 → 8, in I16 → 4, in U8/I8 → 2
 //	INT8_GPTQ / INT8_AWQ in I32 → 4, in I16 → 2
+//	bitsandbytes in U8 → 2   (4-bit weights; 8-bit weights are I8)
 //	FP8 → 1   (already 8 bits, no packing)
 //	other → 1
 func QuantPackingFactor(quantAlgo, dtype string) int64 {
@@ -158,6 +159,13 @@ func QuantPackingFactor(quantAlgo, dtype string) int64 {
 		case "I32", "U32", "INT32", "UINT32":
 			return 4
 		case "I16", "U16", "INT16", "UINT16":
+			return 2
+		}
+	case algo == "bitsandbytes":
+		// load_in_4bit packs two weights per uint8 (the default
+		// bnb_4bit_quant_storage); load_in_8bit stores I8, one per element.
+		switch dt {
+		case "U8", "UINT8":
 			return 2
 		}
 	case algo == "nvfp4" || algo == "mxfp4" || algo == "fp4":
@@ -213,6 +221,9 @@ func classifyTensorParams(name string, count int64, dtype string, quantConfig *H
 	if IsScaleTensor(name) {
 		return 0
 	}
+	if isBitsAndBytesStateTensor(name, quantConfig.Quantization.QuantAlgo) {
+		return 0
+	}
 	if IsExcludedTensor(name, quantConfig.Quantization.ExcludeModules) {
 		return count
 	}
@@ -221,4 +232,35 @@ func classifyTensorParams(name string, count int64, dtype string, quantConfig *H
 		return 0
 	}
 	return count * factor
+}
+
+// bitsAndBytesStateBasenames are the quantization-state tensors
+// bitsandbytes serializes next to each quantized weight
+// ("...q_proj.weight.absmax", "...q_proj.weight.SCB"). They hold block
+// scales and code books, not model parameters.
+var bitsAndBytesStateBasenames = map[string]struct{}{
+	"absmax":           {},
+	"quant_map":        {},
+	"nested_absmax":    {},
+	"nested_quant_map": {},
+	"SCB":              {},
+	"weight_format":    {},
+}
+
+// isBitsAndBytesStateTensor reports whether the tensor is bitsandbytes
+// quantization state, including the packed
+// "...weight.quant_state.bitsandbytes__nf4" blob. Only checked for
+// bitsandbytes models so the generic basenames can't match elsewhere.
+func isBitsAndBytesStateTensor(tensorName, quantAlgo string) bool {
+	if !strings.EqualFold(strings.TrimSpace(quantAlgo), "bitsandbytes") {
+		return false
+	}
+	basename := tensorName
+	if idx := strings.LastIndex(tensorName, "."); idx >= 0 {
+		basename = tensorName[idx+1:]
+	}
+	if _, ok := bitsAndBytesStateBasenames[basename]; ok {
+		return true
+	}
+	return strings.HasPrefix(basename, "bitsandbytes__")
 }

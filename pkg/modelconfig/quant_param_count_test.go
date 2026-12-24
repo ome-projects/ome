@@ -284,6 +284,10 @@ func TestQuantPackingFactor(t *testing.T) {
 		{name: "INT4_GPTQ in I32 → 8", algo: "INT4_GPTQ", dt: "I32", want: 8},
 		{name: "W4A8_AWQ in U8 → 2", algo: "W4A8_AWQ", dt: "U8", want: 2},
 		{name: "INT4 in I16 → 4", algo: "INT4", dt: "I16", want: 4},
+		// bitsandbytes: 4-bit packs two per uint8, 8-bit is plain int8
+		{name: "bitsandbytes 4-bit in U8 → 2", algo: "bitsandbytes", dt: "U8", want: 2},
+		{name: "bitsandbytes 8-bit in I8 → 1", algo: "bitsandbytes", dt: "I8", want: 1},
+		{name: "bitsandbytes unquantized BF16 → 1", algo: "bitsandbytes", dt: "BF16", want: 1},
 		// FP8 stored as F8 / U8 → 1 (no packing, 8 bits per element)
 		{name: "FP8 in F8_E4M3 → 1", algo: "FP8", dt: "F8_E4M3", want: 1},
 		{name: "FP8 in U8 → 1", algo: "FP8", dt: "U8", want: 1},
@@ -523,6 +527,65 @@ func TestParseSafetensorsHeaderQuantAware_UnknownAlgoFallsBackToNaive(t *testing
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(100), count, "unknown quant algo → factor 1 → naive count, no crash")
+}
+
+func TestParseSafetensorsHeaderQuantAware_BitsAndBytes(t *testing.T) {
+	// quantization_config and tensor layout of a pre-quantized
+	// bitsandbytes checkpoint (unsloth/Llama-3.2-1B-Instruct-bnb-4bit):
+	// each 4-bit weight is packed two per byte into U8[numel/2, 1] and
+	// stored next to its quantization state tensors.
+	config := []byte(`{
+		"architectures": ["LlamaForCausalLM"],
+		"model_type": "llama",
+		"hidden_size": 2048,
+		"num_hidden_layers": 16,
+		"vocab_size": 128256,
+		"quantization_config": {
+			"_load_in_4bit": true,
+			"bnb_4bit_compute_dtype": "bfloat16",
+			"bnb_4bit_quant_storage": "uint8",
+			"bnb_4bit_quant_type": "nf4",
+			"bnb_4bit_use_double_quant": true,
+			"llm_int8_skip_modules": ["lm_head"],
+			"load_in_4bit": true,
+			"load_in_8bit": false,
+			"quant_method": "bitsandbytes"
+		}
+	}`)
+	model, err := ParseModelConfig(ModelConfigInput{Path: "config.json", Data: config})
+	require.NoError(t, err)
+	quant := model.GetHFQuantConfig()
+	require.NotNil(t, quant)
+
+	prefix := "model.layers.0.self_attn.q_proj.weight"
+	header := safetensorsHeaderForTest(t, map[string]map[string]any{
+		"model.embed_tokens.weight":               {"dtype": "BF16", "shape": []int64{128256, 2048}},
+		"model.layers.0.input_layernorm.weight":   {"dtype": "BF16", "shape": []int64{2048}},
+		prefix:                                    {"dtype": "U8", "shape": []int64{2048 * 2048 / 2, 1}},
+		prefix + ".absmax":                        {"dtype": "U8", "shape": []int64{65536}},
+		prefix + ".nested_absmax":                 {"dtype": "F32", "shape": []int64{256}},
+		prefix + ".nested_quant_map":              {"dtype": "F32", "shape": []int64{256}},
+		prefix + ".quant_map":                     {"dtype": "F32", "shape": []int64{16}},
+		prefix + ".quant_state.bitsandbytes__nf4": {"dtype": "U8", "shape": []int64{172}},
+	})
+	count, err := ParseSafetensorsHeaderQuantAware(header[8:], "bnb-4bit", quant)
+	require.NoError(t, err)
+	assert.Equal(t, int64(128256*2048+2048+2048*2048), count,
+		"4-bit bitsandbytes weights unpack 2x and their quantization state is not counted")
+
+	// load_in_8bit keeps one int8 per weight plus a per-row SCB scale.
+	header = safetensorsHeaderForTest(t, map[string]map[string]any{
+		"model.layers.0.mlp.up_proj.weight":              {"dtype": "I8", "shape": []int64{64, 32}},
+		"model.layers.0.mlp.up_proj.SCB":                 {"dtype": "F32", "shape": []int64{64}},
+		"model.layers.0.mlp.up_proj.weight_format":       {"dtype": "U8", "shape": []int64{}},
+		"model.layers.0.post_attention_layernorm.weight": {"dtype": "F16", "shape": []int64{32}},
+	})
+	count, err = ParseSafetensorsHeaderQuantAware(header[8:], "bnb-8bit", &HFQuantConfig{
+		QuantMethod:  "bitsandbytes",
+		Quantization: HFQuantConfigDetails{QuantAlgo: "bitsandbytes"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(64*32+32), count, "8-bit bitsandbytes SCB scales are not parameters")
 }
 
 // ─── QuantizationConfig.ToHFQuantConfig (real fixtures) ──────────────
