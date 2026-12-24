@@ -121,6 +121,28 @@ func nullStaleEnvSources(patch []byte) ([]byte, error) {
 	return json.Marshal(doc)
 }
 
+// nullStaleRollingUpdate sets deploymentStrategy.rollingUpdate to null in an
+// override whose deploymentStrategy leaves it out. Strategic merge joins the
+// two strategies field by field, so without the null an override that
+// switches the type to Recreate keeps the base's rollingUpdate, and the API
+// server rejects the Deployment. A Deployment's own strategy field is
+// retainKeys for the same reason.
+func nullStaleRollingUpdate(patch []byte) ([]byte, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(patch, &doc); err != nil {
+		return nil, err
+	}
+	strategy, ok := doc["deploymentStrategy"].(map[string]any)
+	if !ok {
+		return patch, nil
+	}
+	if _, set := strategy["rollingUpdate"]; set {
+		return patch, nil
+	}
+	strategy["rollingUpdate"] = nil
+	return json.Marshal(doc)
+}
+
 // mergeSpec merges two Kubernetes-style specs using strategic merge patch.
 // `runtimeInit` is the base (typically from a runtime default), and `override` comes from the user-defined resource.
 // Fields from `override` will overwrite corresponding fields in `runtimeInit`.
@@ -136,6 +158,11 @@ func mergeSpec[T any](runtimeInit T, override T) (*T, error) {
 	}
 
 	overrideJSON, err = nullStaleEnvSources(overrideJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	overrideJSON, err = nullStaleRollingUpdate(overrideJSON)
 	if err != nil {
 		return nil, err
 	}
