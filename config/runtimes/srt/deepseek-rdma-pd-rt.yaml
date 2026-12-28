@@ -29,6 +29,10 @@ spec:
         - key: "nvidia.com/gpu"
           operator: "Exists"
           effect: "NoSchedule"
+        - key: "kubernetes.io/arch"
+          operator: "Equal"
+          value: "arm64"
+          effect: "NoSchedule"
       dnsPolicy: ClusterFirstWithHostNet
       hostNetwork: true
       enableServiceLinks: false
@@ -42,7 +46,7 @@ spec:
             path: /dev/infiniband
       runner:
         name: ome-container
-        image: docker.io/lmsysorg/sglang:v0.5.5.post3-cu129-amd64
+        image: docker.io/lmsysorg/sglang:v0.5.5.post3
         env:
           - name: MC_TE_METRIC
             value: "true"
@@ -148,6 +152,10 @@ spec:
         - key: nvidia.com/gpu
           operator: Exists
           effect: NoSchedule
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
       dnsPolicy: ClusterFirstWithHostNet
       hostNetwork: true
       enableServiceLinks: false
@@ -161,7 +169,7 @@ spec:
             path: /dev/infiniband
       runner:
         name: ome-container
-        image: docker.io/lmsysorg/sglang:v0.5.5.post3-cu129-amd64
+        image: docker.io/lmsysorg/sglang:v0.5.5.post3
         env:
           - name: MC_TE_METRIC
             value: "true"
@@ -276,13 +284,17 @@ spec:
         - key: "nvidia.com/gpu"
           operator: "Exists"
           effect: "NoSchedule"
+        - key: "kubernetes.io/arch"
+          operator: "Equal"
+          value: "arm64"
+          effect: "NoSchedule"
       dnsPolicy: ClusterFirstWithHostNet
       hostNetwork: true
       enableServiceLinks: false
       hostIPC: true
       runner:
         name: ome-container
-        image: docker.io/lmsysorg/sglang:v0.5.5.post3-cu129-amd64
+        image: docker.io/lmsysorg/sglang:v0.5.5.post3
         env:
           - name: MC_TE_METRIC
             value: "true"
@@ -380,6 +392,10 @@ spec:
         - key: nvidia.com/gpu
           operator: Exists
           effect: NoSchedule
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
       dnsPolicy: ClusterFirstWithHostNet
       hostNetwork: true
       enableServiceLinks: false
@@ -393,7 +409,7 @@ spec:
             path: /dev/infiniband
       runner:
         name: ome-container
-        image: docker.io/lmsysorg/sglang:v0.5.5.post3-cu129-amd64
+        image: docker.io/lmsysorg/sglang:v0.5.5.post3
         env:
           - name: MC_TE_METRIC
             value: "true"

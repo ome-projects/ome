@@ -164,7 +164,7 @@ models:
 | Field | Default | Effect |
 |-------|---------|--------|
 | `gpus` | `1` | `--tp-size`, the `nvidia.com/gpu` request/limit, and the CPU/memory preset |
-| `image` | `defaults.image` (`docker.io/lmsysorg/sglang:v0.5.5.post3-cu129-amd64`) | SGLang container image |
+| `image` | `defaults.image` (`docker.io/lmsysorg/sglang:v0.5.5.post3`) | SGLang container image |
 | `routerImage` | `defaults.routerImage` (`fra.ocir.io/idqj093njucb/smg:v0.2.4.post1-dev`) | SGLang router image |
 | `memFrac` | `defaults.memFrac` (`"0.9"`) | `--mem-frac` |
 | `extraArgs` | — | appended to the `sglang.launch_server` command |
