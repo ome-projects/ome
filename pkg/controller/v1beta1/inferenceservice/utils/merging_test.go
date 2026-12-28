@@ -5,8 +5,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -1072,6 +1074,61 @@ func TestMergeEnvSources(t *testing.T) {
 			)
 			assert.NoError(t, err)
 			assert.ElementsMatch(t, tt.expected, container.Env)
+		})
+	}
+}
+
+// A Deployment strategy of type Recreate must not carry rollingUpdate. A
+// service that switches the runtime's RollingUpdate strategy to Recreate must
+// not keep the runtime's rollingUpdate block, which the API server rejects.
+func TestMergeDeploymentStrategy(t *testing.T) {
+	surge := intstr.FromString("25%")
+	unavailable := intstr.FromInt32(0)
+	rolling := &appsv1.DeploymentStrategy{
+		Type:          appsv1.RollingUpdateDeploymentStrategyType,
+		RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: &surge, MaxUnavailable: &unavailable},
+	}
+	recreate := &appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
+	onlySurge := &appsv1.DeploymentStrategy{
+		Type:          appsv1.RollingUpdateDeploymentStrategyType,
+		RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: &surge},
+	}
+	tests := []struct {
+		name     string
+		runtime  *appsv1.DeploymentStrategy
+		override *appsv1.DeploymentStrategy
+		expected *appsv1.DeploymentStrategy
+	}{
+		{name: "rolling update replaced by recreate", runtime: rolling, override: recreate, expected: recreate},
+		{name: "recreate replaced by rolling update", runtime: recreate, override: rolling, expected: rolling},
+		{name: "runtime strategy kept when the service sets none", runtime: rolling, expected: rolling},
+		{name: "rolling update fields still merge", runtime: rolling, override: onlySurge, expected: rolling},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ext := func(strategy *appsv1.DeploymentStrategy) v1beta1.ComponentExtensionSpec {
+				return v1beta1.ComponentExtensionSpec{DeploymentStrategy: strategy.DeepCopy()}
+			}
+			engine, err := MergeEngineSpec(
+				&v1beta1.EngineSpec{ComponentExtensionSpec: ext(tt.runtime)},
+				&v1beta1.EngineSpec{ComponentExtensionSpec: ext(tt.override)},
+			)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expected, engine.DeploymentStrategy)
+
+			decoder, err := MergeDecoderSpec(
+				&v1beta1.DecoderSpec{ComponentExtensionSpec: ext(tt.runtime)},
+				&v1beta1.DecoderSpec{ComponentExtensionSpec: ext(tt.override)},
+			)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expected, decoder.DeploymentStrategy)
+
+			router, err := MergeRouterSpec(
+				&v1beta1.RouterSpec{ComponentExtensionSpec: ext(tt.override)},
+				&v1beta1.RouterSpec{ComponentExtensionSpec: ext(tt.runtime)},
+			)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expected, router.DeploymentStrategy)
 		})
 	}
 }
