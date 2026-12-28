@@ -29,6 +29,11 @@ type HFQuantConfigDetails struct {
 	// ExcludeModules: tensor-name patterns kept at higher precision —
 	// required for accurate counting on packed-quant models.
 	ExcludeModules []string `json:"exclude_modules,omitempty"`
+	// PackedWeightBits is the width of integer weights packed into
+	// 32-bit words when QuantAlgo does not name it, as with
+	// compressed-tensors pack-quantized models (4 for W4A16). Read
+	// from config_groups, never from hf_quant_config.json.
+	PackedWeightBits int `json:"-"`
 }
 
 const HFQuantConfigFileName = "hf_quant_config.json"
