@@ -306,6 +306,41 @@ func TestClassifyCapabilities_Embedding(t *testing.T) {
 			m:    &stubModel{modelType: "mistral", architecture: "MistralModel"},
 			want: []Capability{CapabilityEmbedding},
 		},
+		{
+			name: "XLM-RoBERTa encoder (bge-m3, multilingual-e5)",
+			m:    &stubModel{modelType: "xlm-roberta", architecture: "XLMRobertaModel"},
+			want: []Capability{CapabilityEmbedding},
+		},
+		{
+			name: "XLM-RoBERTa MLM head",
+			m:    &stubModel{modelType: "xlm-roberta", architecture: "XLMRobertaForMaskedLM"},
+			want: []Capability{CapabilityEmbedding},
+		},
+		{
+			name: "RoBERTa encoder",
+			m:    &stubModel{modelType: "roberta", architecture: "RobertaModel"},
+			want: []Capability{CapabilityEmbedding},
+		},
+		{
+			name: "RoBERTa MLM head (all-distilroberta-v1)",
+			m:    &stubModel{modelType: "roberta", architecture: "RobertaForMaskedLM"},
+			want: []Capability{CapabilityEmbedding},
+		},
+		{
+			name: "MPNet encoder",
+			m:    &stubModel{modelType: "mpnet", architecture: "MPNetModel"},
+			want: []Capability{CapabilityEmbedding},
+		},
+		{
+			name: "MPNet MLM head (all-mpnet-base-v2)",
+			m:    &stubModel{modelType: "mpnet", architecture: "MPNetForMaskedLM"},
+			want: []Capability{CapabilityEmbedding},
+		},
+		{
+			name: "XLM-RoBERTa task head (bge-reranker-v2-m3) is not an embedding model",
+			m:    &stubModel{modelType: "xlm-roberta", architecture: "XLMRobertaForSequenceClassification"},
+			want: []Capability{CapabilityUnknown},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
