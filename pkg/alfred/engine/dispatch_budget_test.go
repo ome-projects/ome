@@ -83,6 +83,48 @@ func TestDispatchBudgetUsesEffectiveWorkloadCooldown(t *testing.T) {
 	}
 }
 
+func TestDispatchBudgetCoolsAGoneWorkloadsMoveFromItsWrite(t *testing.T) {
+	// Alfred resolves a request as OwnerDeleted when it notices the deletion,
+	// which can be long after the write. Its cooldowns run from the write.
+	for _, tc := range []struct {
+		name    string
+		written time.Duration
+		cooling bool
+	}{
+		{name: "written long ago", written: 3 * time.Hour},
+		{name: "written recently", written: 5 * time.Minute, cooling: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			earlier := cand("prod/a", "old-source", "old-target")
+			entry, err := newDispatchEntry(earlier, "owner", "a-engine", "ir", "fingerprint", testNow.Add(-tc.written-time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempt, resolved := testNow.Add(-tc.written), testNow
+			entry.LastAttempt, entry.Phase, entry.Reason, entry.CompletedAt = &attempt, dispatchFailed, dispatchOwnerDeleted, &resolved
+			entry.Targets = []string{"old-target"}
+			j := &dispatchJournal{Version: "v1", Entries: []dispatchEntry{entry}}
+			captured := &input.Snapshot{InferenceServices: []v1beta1.InferenceService{
+				{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a", UID: "recreated"}},
+				{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "b", UID: "other"}},
+			}}
+			cfg := config.Default()
+			wantWorkload := ""
+			if tc.cooling {
+				wantWorkload = "Cooldown"
+			}
+			if reason := dispatchBudget(captured, j, cand("prod/a", "new-source", "new-target"), cfg, testNow, nil); reason != wantWorkload {
+				t.Fatalf("workload cooldown: got %q want %q", reason, wantWorkload)
+			}
+			for _, node := range []string{"old-source", "old-target"} {
+				if got := journalNodeCooling(j, node, cfg.PerNodeCooldown(), testNow, nil); got != tc.cooling {
+					t.Fatalf("node cooldown on %s: got %v want %v", node, got, tc.cooling)
+				}
+			}
+		})
+	}
+}
+
 func TestDispatchBudgetRejectsUnrepresentableCooldowns(t *testing.T) {
 	for _, raw := range []string{"-1", strconv.FormatInt(math.MaxInt64/int64(time.Minute)+1, 10), "9223372036854775808"} {
 		t.Run(raw, func(t *testing.T) {

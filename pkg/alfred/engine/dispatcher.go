@@ -89,7 +89,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		if arbiter.Ledger != nil {
 			breaker = arbiter.Ledger.breaker()
 			for _, e := range reports {
-				if e.terminal() {
+				if e.terminal() && moveOutcome(e) {
 					breaker.record(e.Phase == dispatchCompleted, d.now())
 				}
 			}
