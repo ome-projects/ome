@@ -167,7 +167,7 @@ policies:
 }
 
 func TestEarlyTickHealthTransitionTimeChanges(t *testing.T) {
-	ticker := &EarlyTicker{Store: config.NewStore(), Log: logr.Discard(), C: make(chan struct{}, 1)}
+	ticker := &EarlyTicker{Store: acceptedDefaults(t), Log: logr.Discard(), C: make(chan struct{}, 1)}
 	old := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: "GpuUnhealthy", Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(time.Unix(1, 0))}}}}
 	next := old.DeepCopy()
 	next.Status.Conditions[0].LastTransitionTime = metav1.NewTime(time.Unix(2, 0))
@@ -237,5 +237,38 @@ policies:
 				t.Fatalf("early tick=%t, want=%t", got, tt.want)
 			}
 		})
+	}
+}
+
+// acceptedDefaults is a store that accepted a document which sets nothing:
+// the built-in defaults are in force.
+func acceptedDefaults(t *testing.T) *config.Store {
+	t.Helper()
+	store := config.NewStore()
+	if _, err := store.Update([]byte("schemaVersion: 1")); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// TestEarlyTickIgnoresNodesBeforeAConfigIsAccepted: a node turns unhealthy
+// while no document is accepted. It signals nothing, although the built-in
+// defaults name its condition: the first pass after acceptance reads the
+// node anyway, and the accepted document may turn early passes off.
+func TestEarlyTickIgnoresNodesBeforeAConfigIsAccepted(t *testing.T) {
+	ticker := &EarlyTicker{Store: config.NewStore(), Log: logr.Discard(), C: make(chan struct{}, 1)}
+	healthy := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}}
+	unhealthy := healthy.DeepCopy()
+	unhealthy.Status.Conditions = []corev1.NodeCondition{{Type: "GpuUnhealthy", Status: corev1.ConditionTrue}}
+	ticker.observe(healthy, unhealthy)
+	if len(ticker.C) != 0 {
+		t.Fatal("a node change signalled before a configuration was accepted")
+	}
+	if _, err := ticker.Store.Update([]byte("schemaVersion: 1")); err != nil {
+		t.Fatal(err)
+	}
+	ticker.observe(healthy, unhealthy)
+	if len(ticker.C) != 1 {
+		t.Fatal("the same change did not signal once a configuration was accepted")
 	}
 }

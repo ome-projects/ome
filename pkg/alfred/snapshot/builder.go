@@ -55,6 +55,9 @@ var DefaultTriggerConditions = []string{"GpuUnhealthy"}
 // Options configures a snapshot build. The zero value is usable: default
 // trigger conditions, no preemptible labels, workloads movable by default.
 type Options struct {
+	// Config is the configuration the other options were read from; Build
+	// records it in the snapshot.
+	Config *config.Config
 	// TriggerConditions are the node condition types that mark a node
 	// Unhealthy (policies.nodeHealth.triggerConditions).
 	TriggerConditions []string
@@ -115,6 +118,7 @@ func (o *Options) now() time.Time {
 func Build(ctx context.Context, r client.Reader, opts Options) (*ClusterSnapshot, error) {
 	s := &ClusterSnapshot{
 		Timestamp:         opts.now(),
+		Config:            opts.Config,
 		Nodes:             map[string]*Node{},
 		Workloads:         map[types.NamespacedName]*Workload{},
 		Models:            map[ModelKey]*ModelAvailability{},

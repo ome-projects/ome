@@ -39,6 +39,7 @@ func TestNewRegistersEverySeries(t *testing.T) {
 	m.DecisionLoopDuration.Observe(0.2)
 	m.LeaderStatus.WithLabelValues("alfred-0").Set(1)
 	m.PolicyReload.WithLabelValues("success").Inc()
+	m.ConfigLoaded.Set(1)
 	m.CircuitBreakerState.Set(0)
 	m.OMENativeUnavailable.Set(1)
 
@@ -46,7 +47,7 @@ func TestNewRegistersEverySeries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const wantFamilies = 27
+	const wantFamilies = 28
 	if len(families) != wantFamilies {
 		t.Fatalf("registered %d metric families, want %d", len(families), wantFamilies)
 	}
@@ -101,15 +102,42 @@ func TestPoolGaugeLabelKeys(t *testing.T) {
 
 func TestObserveConfigReload(t *testing.T) {
 	m := New(prometheus.NewRegistry())
+	m.ObserveConfigReload("failure")
+	if got := promtestutil.ToFloat64(m.ConfigLoaded); got != 0 {
+		t.Fatalf("config loaded after a failed first reload = %v, want 0", got)
+	}
 	m.ObserveConfigReload("success")
 	m.ObserveConfigReload("failure")
-	m.ObserveConfigReload("failure")
+	if got := promtestutil.ToFloat64(m.ConfigLoaded); got != 1 {
+		t.Fatalf("config loaded after a success then a failure = %v, want 1", got)
+	}
 	if got := promtestutil.ToFloat64(m.PolicyReload.WithLabelValues("success")); got != 1 {
 		t.Fatalf("success reloads = %v, want 1", got)
 	}
 	if got := promtestutil.ToFloat64(m.PolicyReload.WithLabelValues("failure")); got != 2 {
 		t.Fatalf("failure reloads = %v, want 2", got)
 	}
+}
+
+// TestConfigLoadedIsExportedAtZero: alfred_config_loaded is a series from
+// process start, so an alert on 0 sees a pod that never accepts a document.
+func TestConfigLoadedIsExportedAtZero(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	New(registry)
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "alfred_config_loaded" {
+			continue
+		}
+		if got := family.GetMetric()[0].GetGauge().GetValue(); got != 0 {
+			t.Fatalf("alfred_config_loaded before any reload = %v, want 0", got)
+		}
+		return
+	}
+	t.Fatal("alfred_config_loaded is not exported before the first reload")
 }
 
 func TestResetSnapshotGauges(t *testing.T) {

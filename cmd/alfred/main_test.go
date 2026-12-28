@@ -3,19 +3,26 @@ package main
 import (
 	"context"
 	"flag"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
+	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/engine"
+	"sigs.k8s.io/ome/pkg/alfred/metrics"
 	"sigs.k8s.io/ome/pkg/alfred/observer"
 	"sigs.k8s.io/ome/pkg/alfred/scheduling"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
@@ -484,5 +491,58 @@ func TestPodIdentity(t *testing.T) {
 func TestPtr(t *testing.T) {
 	if v := ptr(42); *v != 42 {
 		t.Fatalf("ptr: %v", *v)
+	}
+}
+
+// TestReadinessFollowsAcceptedConfig: /readyz fails until a configuration has
+// been accepted, and a rejected edit afterwards keeps the pod ready because
+// the accepted configuration stays in force.
+func TestReadinessFollowsAcceptedConfig(t *testing.T) {
+	store := config.NewStore()
+	readyz := &healthz.Handler{Checks: map[string]healthz.Checker{"config": configLoaded(store)}}
+	for _, step := range []struct {
+		name     string
+		document string
+		wantErr  bool
+		want     int
+	}{
+		{name: "no document", want: http.StatusInternalServerError},
+		{name: "rejected first document", document: "schemaVersion: 2", wantErr: true, want: http.StatusInternalServerError},
+		{name: "accepted document", document: "schemaVersion: 1", want: http.StatusOK},
+		{name: "rejected edit", document: "schemaVersion: 2", wantErr: true, want: http.StatusOK},
+	} {
+		if step.document != "" {
+			if _, err := store.Update([]byte(step.document)); (err != nil) != step.wantErr {
+				t.Fatalf("%s: Update(%q) err = %v, wantErr = %t", step.name, step.document, err, step.wantErr)
+			}
+		}
+		rec := httptest.NewRecorder()
+		readyz.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if rec.Code != step.want {
+			t.Fatalf("%s: /readyz status = %d, want %d", step.name, rec.Code, step.want)
+		}
+	}
+}
+
+// TestAcceptedConfigSetsTheLoadedGauge: the watcher's reload outcomes drive
+// alfred_config_loaded through the real metrics.
+func TestAcceptedConfigSetsTheLoadedGauge(t *testing.T) {
+	m := metrics.New(prometheus.NewRegistry())
+	w := &config.Watcher{Namespace: "ome", Name: "alfred-config", Key: "config.yaml", Store: config.NewStore(), Log: logr.Discard(), Observer: m}
+	for _, step := range []struct {
+		document string
+		want     float64
+	}{
+		{document: "schemaVersion: 2", want: 0},
+		{document: "schemaVersion: 1", want: 1},
+		{document: "schemaVersion: 2", want: 1},
+	} {
+		w.Apply(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ome", Name: "alfred-config"},
+			Data:       map[string]string{"config.yaml": step.document},
+		})
+		if got := promtestutil.ToFloat64(m.ConfigLoaded); got != step.want {
+			t.Fatalf("alfred_config_loaded after %q = %v, want %v", step.document, got, step.want)
+		}
 	}
 }

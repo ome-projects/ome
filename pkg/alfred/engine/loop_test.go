@@ -30,6 +30,19 @@ type stubSource struct {
 	refresh   func(context.Context) error
 	onLatest  func()
 	refreshed atomic.Int64
+	// current, when set, gives the configuration a successful Refresh
+	// observes under, as the observation loop reads its store.
+	current func() *config.Config
+}
+
+// observedSource serves snap as observed under the configuration loop's
+// store serves now, and refreshes under the one it serves then.
+func observedSource(snap *snapshot.ClusterSnapshot, loop *DecisionLoop) *stubSource {
+	current := func() *config.Config { return loop.Store.Get() }
+	if snap != nil {
+		snap.Config = current()
+	}
+	return &stubSource{snap: snap, current: current}
 }
 
 type latestOnlySource struct{ snap *snapshot.ClusterSnapshot }
@@ -84,10 +97,17 @@ func (s *stubSource) Latest() *snapshot.ClusterSnapshot {
 
 func (s *stubSource) Refresh(ctx context.Context) error {
 	s.refreshed.Add(1)
-	if s.refresh == nil {
-		return nil
+	if s.refresh != nil {
+		if err := s.refresh(ctx); err != nil {
+			return err
+		}
 	}
-	return s.refresh(ctx)
+	if s.current != nil && s.snap != nil {
+		observed := *s.snap
+		observed.Config = s.current()
+		s.snap = &observed
+	}
+	return nil
 }
 
 type stubPolicy struct {
@@ -107,11 +127,15 @@ func (p *stubPolicy) Evaluate(*snapshot.ClusterSnapshot, *config.Config) []polic
 
 func newTestLoop(t *testing.T, snap *snapshot.ClusterSnapshot, p policy.Policy) (*DecisionLoop, *Reporter, chan struct{}) {
 	t.Helper()
+	return newTestLoopWithStore(t, acceptedDefaults(t), snap, p)
+}
+
+func newTestLoopWithStore(t *testing.T, store *config.Store, snap *snapshot.ClusterSnapshot, p policy.Policy) (*DecisionLoop, *Reporter, chan struct{}) {
+	t.Helper()
 	reporter, m, _, _ := newTestReporter(t, recommendationsCM(nil))
 	early := make(chan struct{}, 1)
 	loop := &DecisionLoop{
-		Snapshots: &stubSource{snap: snap},
-		Store:     config.NewStore(),
+		Store:     store,
 		Policies:  []policy.Policy{p},
 		Arbiter:   &Arbiter{Ledger: NewLedger()},
 		Reporter:  reporter,
@@ -120,6 +144,7 @@ func newTestLoop(t *testing.T, snap *snapshot.ClusterSnapshot, p policy.Policy) 
 		EarlyTick: early,
 		Now:       func() time.Time { return testNow },
 	}
+	loop.Snapshots = observedSource(snap, loop)
 	return loop, reporter, early
 }
 
@@ -430,10 +455,9 @@ func startWithNotifyingClock(t *testing.T, loop *DecisionLoop) (*clocktesting.Fa
 	return fakeClock, created, resets
 }
 
-// TestStartFollowsIntervalAppliedAfterStart covers a leader elected before the
-// config watcher applies the ConfigMap: the regular timer is armed from the
-// built-in default, and the configured interval must take over as soon as it
-// lands rather than after that default deadline.
+// TestStartFollowsIntervalAppliedAfterStart: an interval edited after the
+// first pass takes over as soon as it lands rather than after the deadline
+// the previous interval armed.
 func TestStartFollowsIntervalAppliedAfterStart(t *testing.T) {
 	p := &stubPolicy{}
 	loop, _, _ := newTestLoop(t, scenario().Build(), p)
@@ -444,7 +468,7 @@ func TestStartFollowsIntervalAppliedAfterStart(t *testing.T) {
 		t.Fatalf("initial decision interval = %v, want the 5m default", got)
 	}
 
-	// The ConfigMap lands two seconds after the first pass with a 5s interval:
+	// The edit lands two seconds after the first pass with a 5s interval:
 	// the next regular pass is due 5s after the first one, so 3s from now.
 	fakeClock.Step(2 * time.Second)
 	if _, err := loop.Store.Update([]byte("schemaVersion: 1\ndecisionLoopInterval: 5s")); err != nil {
@@ -700,7 +724,7 @@ func TestEarlyTickerObserve(t *testing.T) {
 		}
 	}
 	ticker := &EarlyTicker{
-		Store: config.NewStore(), // default earlyTickOn: [NodeConditionChange]
+		Store: acceptedDefaults(t), // default earlyTickOn: [NodeConditionChange]
 		Log:   logr.Discard(),
 		C:     make(chan struct{}, 1),
 	}
@@ -829,8 +853,7 @@ func holdoffLoop(t *testing.T, snap *snapshot.ClusterSnapshot, funcs interceptor
 	}
 	reporter, m, _, _ := newTestReporter(t, recommendationsCM(nil))
 	now := func() time.Time { return fenceNow }
-	return &DecisionLoop{
-		Snapshots:  &stubSource{snap: snap},
+	loop := &DecisionLoop{
 		Store:      store,
 		Policies:   []policy.Policy{&tpudefrag.Policy{}},
 		Dispatcher: &Dispatcher{Reader: x.cl, Client: x.cl, Namespace: "ome", Now: now},
@@ -840,7 +863,9 @@ func holdoffLoop(t *testing.T, snap *snapshot.ClusterSnapshot, funcs interceptor
 		Metrics:    m,
 		Log:        logr.Discard(),
 		Now:        now,
-	}, x
+	}
+	loop.Snapshots = observedSource(snap, loop)
+	return loop, x
 }
 
 // TestRunOnceEndsADrainHeldOffOnlyInTheJournal: a new leader's ledger is
